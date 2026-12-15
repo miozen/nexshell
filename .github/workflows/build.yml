@@ -21,7 +21,6 @@ jobs:
   # ─────────────────────────────────────────────
   windows:
     name: Windows win-x64
-    if: !startsWith(github.ref, 'refs/tags/') || startsWith(github.ref, 'refs/tags/windows-v') || startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-2025
     defaults:
       run:
