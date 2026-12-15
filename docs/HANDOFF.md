@@ -1,11 +1,11 @@
 # 开发接力状态
 
-- **Last Updated**: 2026-12-15（监控口径统一、三段递增版本、setup-only 产物、独立 AppId 修复完成）
+- **Last Updated**: 2026-12-15（语义递增发布流程 D-019：build.yml 自动 patch+1 写回打 tag 发 Release，新增 build-test.yml）
 - **Current Branch**: `dev` 与 `main` 同步指向同一 NexShell 状态（当前提交以 `git log -1` 为准）
 - **Working Tree**: **CLEAN**（构建产物与 `.workbuddy-ai/` 不进 Git）
 - **Repository**: `origin = ssh://git@ssh.github.com:443/miozen/nexshell.git`；旧仓库仅保留 fetch，push 已禁用
 - **Project**: Windows-only 自用 SSH / SFTP 客户端；macOS、AI/Agent/CLI/MCP/WebSSH 与旧项目品牌历史均不在当前树中
-- **Version**: 源码基线 `0.2.0`（major.minor `0.2`）；CI 每次构建生成三段版本 `0.2.<github.run_number>`，注入程序集、安装包与产物名；UI 从程序集版本动态读取显示；本地 `win/build.ps1 -BuildVersion` 可覆盖
+- **Version**: 源码维护稳定 SemVer 基线 `0.2.0`；发布时 CI 自动 patch+1（`0.2.1`…）并写回源码、打 tag、发 Release（D-019）；UI 从程序集版本动态读取显示；测试构建用当前版本不自增；本地 `win/build.ps1 -BuildVersion` 可覆盖
 - **Validation Performed**:
   - `dotnet build win/NexShell.csproj -c Release`：0 错误 / 0 警告
   - `dotnet test win/tests/NexShell.Tests.csproj -c Release`：114/114 通过
@@ -13,10 +13,11 @@
   - MSBuild 三段版本注入已验证：`0.2.43` 写入程序集，`ProductVersion=0.2.43`、`FileVersion=0.2.43`
   - 监控脚本经 `dash -n` 语法检查与实跑：load 用 awk 三值、CPU 用 `cpu_busy` 1 秒差分、内存用 `MemAvailable`、进程 TOP 双采样按 CPU 增量排序（差分逻辑样本验证 worker/daemon 100%、init 0%）
   - 产物改为 setup-only：CI 删除 zip 步骤与上传，`package-win.ps1` 不再生成 zip，Inno Setup 换 NexShell 独立 AppId
+  - D-019 发布流程：`actionlint 1.7.7` 对 build.yml / build-test.yml 零错误；写回 sed 在临时副本 4 处全部命中；`0.2.0 -> 0.2.1` 计算正确；防重入条件 `needs`/`outputs` 引用校验通过
 - **Validation Pending / Environment-Limited**:
   - 6 项人工 GUI 冒烟（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第八至十节）
   - 实时 `sshd` / 代理 / 旧算法协议回环：`Environment-Limited`（本机与 WSL 无 Docker / `openssh-server`）
-  - Inno Setup `.exe`、`dev → main` 发布门禁：`Pending`，需用户批准
-- **Behavior Notes**: WebDAV 上传/恢复需先在备份选项中启用保存；非 FIDO2 OpenSSH 回退要求有私钥、无代理且系统装有 `ssh.exe`；旧版配置目录数据不会被读取
-- **Exact Next Action**: 等待用户完成 6 项人工 GUI 冒烟并反馈；通过后再决定是否手动触发新仓库 CI 或发布门禁。后续所有推送仅到 `origin`（`miozen/nexshell`）
+  - 首次真实发布（CI 写回 + 打 tag + Release）：`Pending`，需 `dev → main` 用户批准
+- **Behavior Notes**: WebDAV 上传/恢复需先在备份选项中启用保存；非 FIDO2 OpenSSH 回退要求有私钥、无代理且系统装有 `ssh.exe`；旧版配置目录数据不会被读取。发布只在 main 发生，dev 不要手动改版本号（避免合并冲突）
+- **Exact Next Action**: 等待用户批准 `dev → main` 后触发首次自动发布（首个版本 `0.2.1`）；后续所有推送仅到 `origin`（`miozen/nexshell`），旧仓库 push 保持禁用
 - **Cross-machine Ready**: **YES**（新仓库 `main` 与 `dev` 已同步）

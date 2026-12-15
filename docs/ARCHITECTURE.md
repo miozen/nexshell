@@ -50,10 +50,11 @@ NexShell 是 Windows 原生 SSH、SFTP 与本机终端客户端。无独立服�
 
 ## 构建、运行与交付
 
-- 版本：源码保留基线 `0.2.0`（取 `major.minor=0.2`）；CI 每次构建用 `github.run_number` 作 patch 生成三段版本 `0.2.<n>`（0.2.1、0.2.2…），注入程序集版本、安装包与产物名，不改源码。UI 通过 `MainWindow.ReadAppVersion()` 从程序集版本动态读取前三段显示，不再硬编码 `0.2.0`。本地构建可用 `-BuildVersion` 覆盖。
+- 版本：源码维护稳定 SemVer 基线（当前 `0.2.0`）。正式发布时 CI 计算下一 patch（`0.2.1`、`0.2.2`…）、注入程序集/安装包/产物名，并把新版本写回 csproj/iss/package-win.ps1/release-windows.yml 后提交打 tag（详见 D-019）；UI 通过 `MainWindow.ReadAppVersion()` 从程序集版本动态读取显示。测试构建用源码当前版本，不自增。本地构建可用 `-BuildVersion` 覆盖。
 - 构建：`dotnet build win/NexShell.csproj -c Release`
 - 测试：`dotnet test win/tests/NexShell.Tests.csproj -c Release`
 - 发布：`dotnet publish win/NexShell.csproj -c Release -r win-x64 --self-contained true -o publish/win-x64`；打包见 [win/installer/package-win.ps1](../win/installer/package-win.ps1)。产物只保留一个 `NexShell-<版本>-win-x64-setup.exe`，不再生成 zip。
 - 安装身份：Inno Setup `MyAppId` 为 NexShell 独立 GUID，不同于旧 PixShell，避免升级安装复用旧产品目录/开始菜单项。
-- CI：[.github/workflows/build.yml](../.github/workflows/build.yml) 在 `main` push、PR(main)、tag 和手动触发时构建 Windows x64（Test、self-contained publish、Inno Setup，上传 setup.exe）；`dev` 不自动构建，需要时通过 `workflow_dispatch` 手动选择 ref。
+- CI 发布（[build.yml](../.github/workflows/build.yml)）：`main` push / PR(main) / 手动触发时构建 Windows x64（Test、self-contained publish、Inno Setup）；`prepare` job 算下一 patch 并防写回提交自我触发，仅 main 上由 `release` job 写回版本、打 tag、发 GitHub Release（仅 setup.exe，自动生成发布说明）。PR 只构建不发布。
+- CI 测试（[build-test.yml](../.github/workflows/build-test.yml)）：仅手动 `workflow_dispatch` 选 ref（默认 dev），只读权限、不自增版本、不打 tag、不发布，上传带 ref+run number 的测试包（7 天过期）。`dev` 不自动构建。
 - 监控口径：实时侧栏与「系统信息」统一为 `/proc/stat` 固定 1 秒差分 CPU（`cpu_busy`）、`/proc/loadavg` 的 awk 三值负载、`/proc/meminfo` 的 `MemAvailable` 内存；进程 TOP 用两次 `ps -eo pid,etimes,time,rss,comm` 采样按 CPU 增量排序。

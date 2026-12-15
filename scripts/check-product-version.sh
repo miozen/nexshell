@@ -3,7 +3,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 version="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' win/NexShell.csproj)"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid project version' >&2; exit 1; }
-major_minor="${version%.*}"
 check() { grep -Fq -- "$2" "$1" || { echo "Version mismatch: $1" >&2; exit 1; }; }
 check win/NexShell.csproj "<AssemblyVersion>$version.0</AssemblyVersion>"
 check win/NexShell.csproj "<FileVersion>$version.0</FileVersion>"
@@ -18,6 +17,9 @@ check win/installer/NexShell.iss "#define MyAppVersion \"$version\""
 check win/installer/package-win.ps1 "[string]\$Version = '$version'"
 check .github/workflows/release-windows.yml "default: '$version'"
 check win/MainWindow.xaml.cs 'const string repo = "miozen/nexshell"'
-check .github/workflows/build.yml 'GITHUB_RUN_NUMBER'
-check .github/workflows/build.yml "MAJOR_MINOR=\"\${RAW%.*}\""
-echo "Windows $version base version checks passed (CI builds $major_minor.<run_number>)."
+# 发布流程：语义版本 patch+1、防重入闸门、独立测试构建 workflow 必须存在。
+check .github/workflows/build.yml 'NEXT="$a.$b.$((10#$c + 1))"'
+check .github/workflows/build.yml "startsWith(github.event.head_commit.message, 'chore(release):')"
+check .github/workflows/build-test.yml 'workflow_dispatch:'
+check .github/workflows/build-test.yml 'retention-days: 7'
+echo "Windows $version version checks passed (publish bumps patch to $version -> next; test builds use source version)."

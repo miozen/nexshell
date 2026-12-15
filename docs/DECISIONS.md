@@ -132,3 +132,12 @@
 - 约束：D-002（双原生单仓库）与 D-004（Agent 桥）标记为 Superseded；D-016、D-017 的表述同步为 Windows 单端。本次只做删除与文档同步，不改变剩余 Windows 架构约束，也不在切片内顺带修缺陷。
 - 验收：`Release / net10.0-windows` 构建 `0` 错误 / `0` 警告、xUnit `89/89` 通过、`check-product-version.sh` 与 `git diff --check` 通过。
 - 依据：用户于 2026-12-14 确认；[docs/ARCHITECTURE.md](ARCHITECTURE.md)、[AGENTS.md](../AGENTS.md)、[.github/workflows/build.yml](../.github/workflows/build.yml)。
+
+## D-019：语义递增版本与自动发布流程
+
+- 状态：**Accepted**（2026-12-15，用户确认参照 money-pos 发布模式）
+- 决策：正式发布版本由源码基线维护稳定 SemVer（当前 `0.2.0`），`main` push / 手动触发 `build.yml` 时由 `prepare` job 计算下一 patch（`0.2.1`、`0.2.2`…），构建成功后 `release` job 把新版本写回 `NexShell.csproj`（Version/AssemblyVersion/FileVersion）、`NexShell.iss`、`package-win.ps1`、`release-windows.yml`，以 `github-actions[bot]` 提交 `chore(release): vX` 到 main、打 tag `vX` 并创建带自动发布说明的 GitHub Release（仅上传 setup.exe）。写回提交以 `chore(release):` 开头，`prepare` 的 `if` 据此排除自我触发；`release` job 仅在 main 分支执行，PR 只构建不发布。新增 `build-test.yml`：仅手动选 ref、只读权限、不自增版本/不打 tag/不发布，上传带 ref+run number 的测试包（7 天过期）。版本号不再使用 `github.run_number`。
+- 理由：用户期望 `0.2.1`、`0.2.2` 三段语义递增且 tag / Release 标题 / 文件名一致并逐版留档；money-pos 的 test/build 双 workflow 与自动 patch+1 模式符合其预期。
+- 约束：写回只发生在 main，dev 不手动改版本号以避免合并冲突；`dev → main` 仍需用户明确批准（D-007），6 项人工 GUI 冒烟尚未执行；写回后必须再次通过 `check-product-version.sh` 才提交。
+- 验收：`actionlint` 对两个 workflow 零错误；`check-product-version.sh` 通过；版本写回 sed 在临时副本上 4 处全部精确命中；`0.2.0 -> 0.2.1` 计算正确；`git diff --check` 通过。
+- 依据：用户于 2026-12-15 确认；[.github/workflows/build.yml](../.github/workflows/build.yml)、[.github/workflows/build-test.yml](../.github/workflows/build-test.yml)、[scripts/check-product-version.sh](../scripts/check-product-version.sh)；参照 https://github.com/miozen/money-pos 的 `build-exe.yml` / `build-test-exe.yml`。

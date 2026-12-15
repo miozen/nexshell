@@ -1,26 +1,59 @@
 name: build
 
+# 正式发布流程：push main（或手动）→ 语义版本 patch+1 → 构建 → 写回版本并打 tag → 发 Release。
+# 测试构建请用 build-test.yml（手动选 ref、不写回、不发布）。
+# tag 是发布产物，不再作为触发条件，避免自我触发循环。
 on:
   push:
     branches: [ main ]
-    tags: [ 'windows-v*', 'v*' ]
   pull_request:
     branches: [ main ]
-  # dev 不自动触发；仅手动 workflow_dispatch 可选择 dev ref（沿用旧项目逻辑）。
   workflow_dispatch:
+# 顶层只读；仅 release job 提权为 write（写回版本、commit、tag、Release）。
 permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-main-release
+  cancel-in-progress: false
 
 jobs:
+  # ─────────────────────────────────────────────
+  # prepare：语义版本 patch+1 + 防重入闸门。
+  # 写回提交以 chore(release): 开头，再次触发时此 job 被跳过，下游因 needs 一并跳过。
+  # ─────────────────────────────────────────────
+  prepare:
+    # 仅防「写回提交」自我触发；PR / main push / 手动都计算版本并继续构建。
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(release):')
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      base: ${{ steps.next.outputs.base }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next patch version
+        id: next
+        shell: bash
+        run: |
+          set -euo pipefail
+          RAW=$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' win/NexShell.csproj)
+          [[ "$RAW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Stable SemVer required in NexShell.csproj' >&2; exit 1; }
+          IFS='.' read -r a b c <<< "$RAW"
+          NEXT="$a.$b.$((10#$c + 1))"
+          echo "base=$RAW" >> "$GITHUB_OUTPUT"
+          echo "version=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "Next release version: $RAW -> $NEXT"
+
   # ─────────────────────────────────────────────
   # Windows: self-contained publish → Inno setup.exe
   # ─────────────────────────────────────────────
   windows:
     name: Windows win-x64
+    needs: prepare
     runs-on: windows-2025
     defaults:
       run:
@@ -29,32 +62,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Resolve version
-        id: ver
-        shell: bash
-        run: |
-          set -euo pipefail
-          RAW=$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' NexShell.csproj)
-          [[ "$RAW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          MAJOR_MINOR="${RAW%.*}"
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            [[ "$GITHUB_REF_NAME" == "windows-v$RAW" || "$GITHUB_REF_NAME" == "v$RAW" ]] || { echo 'Tag and Windows source version differ' >&2; exit 1; }
-          fi
-          echo "version=$RAW" >> "$GITHUB_OUTPUT"
-          echo "major_minor=$MAJOR_MINOR" >> "$GITHUB_OUTPUT"
-          echo "Resolved base version: $RAW (major.minor $MAJOR_MINOR)"
-
       - name: Resolve build version
         id: buildver
         shell: bash
         env:
-          MAJOR_MINOR: ${{ steps.ver.outputs.major_minor }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          BUILD_VERSION="$MAJOR_MINOR.${GITHUB_RUN_NUMBER}"
-          [[ -n "$MAJOR_MINOR" && -n "$GITHUB_RUN_NUMBER" ]] || { echo 'Missing base version or run number' >&2; exit 1; }
-          echo "version=$BUILD_VERSION" >> "$GITHUB_OUTPUT"
-          echo "Build version: $BUILD_VERSION"
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Missing release version' >&2; exit 1; }
+          echo "version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Build version: $RELEASE_VERSION"
 
       - name: Check product version consistency
         shell: bash
@@ -195,60 +212,86 @@ jobs:
           if-no-files-found: error
 
   # ─────────────────────────────────────────────
-  # Optional release on tag v*
+  # GitHub Release：构建成功后写回语义版本、打 tag 并发布。
+  # 写回提交以 chore(release): 开头，被 prepare 的 if 排除，不会自我触发。
   # ─────────────────────────────────────────────
   release:
     name: GitHub Release
-    needs: [windows]
-    if: always() && (startsWith(github.ref, 'refs/tags/windows-v') || startsWith(github.ref, 'refs/tags/v')) && needs.windows.result == 'success'
+    needs: [prepare, windows]
+    # 只在 main 分支发布：PR 只构建不写回、不打 tag。
+    if: needs.windows.result == 'success' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checkout
+      - name: Checkout main
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
 
-      - name: Verify release commit belongs to main
+      - name: Write back release version
         shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          git fetch --no-tags origin main:refs/remotes/origin/main
-          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || {
-            echo 'Release tag must refer to a commit on main.' >&2
-            exit 1
-          }
+          V="$VERSION"
+          AV="$V.0"
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid release version' >&2; exit 1; }
+          # win/NexShell.csproj: Version / AssemblyVersion / FileVersion
+          sed -i "s|<Version>[^<]*</Version>|<Version>$V</Version>|" win/NexShell.csproj
+          sed -i "s|<AssemblyVersion>[^<]*</AssemblyVersion>|<AssemblyVersion>$AV</AssemblyVersion>|" win/NexShell.csproj
+          sed -i "s|<FileVersion>[^<]*</FileVersion>|<FileVersion>$AV</FileVersion>|" win/NexShell.csproj
+          # win/installer/NexShell.iss: MyAppVersion define
+          sed -i "s|#define MyAppVersion \"[^\"]*\"|#define MyAppVersion \"$V\"|" win/installer/NexShell.iss
+          # win/installer/package-win.ps1: default $Version
+          sed -i "s|\[string\]\$Version = '[^']*'|[string]\$Version = '$V'|" win/installer/package-win.ps1
+          # .github/workflows/release-windows.yml: version input default
+          sed -i "s|default: '[^']*'|default: '$V'|" .github/workflows/release-windows.yml
+          echo "Wrote back version $V (assembly $AV)"
 
-      - name: Resolve version
-        id: ver
+      - name: Verify consistency after write-back
         shell: bash
+        run: bash scripts/check-product-version.sh
+
+      - name: Commit version, tag and push
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          RAW="${GITHUB_REF_NAME}"
-          RAW="${GITHUB_REF_NAME#windows-v}"
-          RAW="${RAW#v}"
-          MAJOR_MINOR="${RAW%.*}"
-          [[ "$RAW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid tag version' >&2; exit 1; }
-          PLATFORM=windows
-          echo "version=$RAW" >> "$GITHUB_OUTPUT"
-          echo "build_version=$MAJOR_MINOR.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
-          echo "platform=$PLATFORM" >> "$GITHUB_OUTPUT"
-          echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release base $RAW, build $MAJOR_MINOR.${GITHUB_RUN_NUMBER} (tag ${GITHUB_REF_NAME})"
+          V="$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet; then
+            echo 'No version changes to commit'
+          else
+            git add win/NexShell.csproj win/installer/NexShell.iss win/installer/package-win.ps1 .github/workflows/release-windows.yml
+            git commit -m "chore(release): v$V"
+            git push origin HEAD:main
+          fi
+          if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
+            echo "Tag v$V already exists, skipping tag creation"
+          else
+            git tag "v$V"
+            git push origin "v$V"
+          fi
 
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
-          pattern: NexShell-${{ steps.ver.outputs.build_version }}-*
+          pattern: NexShell-${{ needs.prepare.outputs.version }}-win-x64
           merge-multiple: true
 
       - name: Stage release files
         shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          VER="${{ steps.ver.outputs.build_version }}"
+          VER="$VERSION"
           mkdir -p staged
           find release-assets -type f | sort
           # merge-multiple flattens files into release-assets/
@@ -265,11 +308,11 @@ jobs:
           done
           ls -lh staged
 
-      - name: Create / update GitHub Release
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.ver.outputs.tag }}
-          VERSION: ${{ steps.ver.outputs.build_version }}
+          TAG: ${{ format('v{0}', needs.prepare.outputs.version) }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -278,8 +321,6 @@ jobs:
             echo "No staged release assets" >&2
             exit 1
           fi
-          notes="NexShell ${{ steps.ver.outputs.platform }} ${VERSION}"
-
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG exists — uploading assets"
             gh release upload "$TAG" "${files[@]}" --clobber
@@ -287,5 +328,5 @@ jobs:
             echo "Creating release $TAG"
             gh release create "$TAG" "${files[@]}" \
               --title "NexShell ${VERSION}" \
-              --notes "$notes"
+              --generate-notes
           fi
