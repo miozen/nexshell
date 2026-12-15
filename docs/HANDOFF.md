@@ -1,6 +1,6 @@
 # 开发接力状态
 
-- **Last Updated**: 2026-12-15（语义递增发布流程 D-019：build.yml 自动 patch+1 写回打 tag 发 Release，新增 build-test.yml）
+- **Last Updated**: 2026-12-15（D-019 首次发布失败修复：写回排除 workflow 文件，规避 token 无 workflows 权限；待重跑发布）
 - **Current Branch**: `dev` 与 `main` 同步指向同一 NexShell 状态（当前提交以 `git log -1` 为准）
 - **Working Tree**: **CLEAN**（构建产物与 `.workbuddy-ai/` 不进 Git）
 - **Repository**: `origin = ssh://git@ssh.github.com:443/miozen/nexshell.git`；旧仓库仅保留 fetch，push 已禁用
@@ -13,7 +13,8 @@
   - MSBuild 三段版本注入已验证：`0.2.43` 写入程序集，`ProductVersion=0.2.43`、`FileVersion=0.2.43`
   - 监控脚本经 `dash -n` 语法检查与实跑：load 用 awk 三值、CPU 用 `cpu_busy` 1 秒差分、内存用 `MemAvailable`、进程 TOP 双采样按 CPU 增量排序（差分逻辑样本验证 worker/daemon 100%、init 0%）
   - 产物改为 setup-only：CI 删除 zip 步骤与上传，`package-win.ps1` 不再生成 zip，Inno Setup 换 NexShell 独立 AppId
-  - D-019 发布流程：`actionlint 1.7.7` 对 build.yml / build-test.yml 零错误；写回 sed 在临时副本 4 处全部命中；`0.2.0 -> 0.2.1` 计算正确；防重入条件 `needs`/`outputs` 引用校验通过
+  - D-019 发布流程：`actionlint 1.7.7` 对 build.yml / build-test.yml 零错误；写回 sed 在临时副本 3 处（csproj/iss/package-win.ps1）全部命中；`0.2.0 -> 0.2.1` 计算正确；防重入条件 `needs`/`outputs` 引用校验通过
+  - 首次发布 run 49455531669：prepare + windows 成功（构建/测试/安装包 OK），release 失败于 push——`GITHUB_TOKEN` 无 `workflows` 权限，拒绝对 `release-windows.yml` 的修改；已修复为不写回 workflow 文件（详见 D-019 修订）
 - **Validation Pending / Environment-Limited**:
   - 6 项人工 GUI 冒烟（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第八至十节）
   - 实时 `sshd` / 代理 / 旧算法协议回环：`Environment-Limited`（本机与 WSL 无 Docker / `openssh-server`）

@@ -239,6 +239,8 @@ jobs:
           V="$VERSION"
           AV="$V.0"
           [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid release version' >&2; exit 1; }
+          # 只写回非 workflow 文件：GITHUB_TOKEN 无 workflows 权限，GitHub 拒绝 App 修改
+          # .github/workflows/ 下的文件（曾因写回 release-windows.yml 导致 push 被拒）。
           # win/NexShell.csproj: Version / AssemblyVersion / FileVersion
           sed -i "s|<Version>[^<]*</Version>|<Version>$V</Version>|" win/NexShell.csproj
           sed -i "s|<AssemblyVersion>[^<]*</AssemblyVersion>|<AssemblyVersion>$AV</AssemblyVersion>|" win/NexShell.csproj
@@ -247,8 +249,6 @@ jobs:
           sed -i "s|#define MyAppVersion \"[^\"]*\"|#define MyAppVersion \"$V\"|" win/installer/NexShell.iss
           # win/installer/package-win.ps1: default $Version
           sed -i "s|\[string\]\$Version = '[^']*'|[string]\$Version = '$V'|" win/installer/package-win.ps1
-          # .github/workflows/release-windows.yml: version input default
-          sed -i "s|default: '[^']*'|default: '$V'|" .github/workflows/release-windows.yml
           echo "Wrote back version $V (assembly $AV)"
 
       - name: Verify consistency after write-back
@@ -267,7 +267,7 @@ jobs:
           if git diff --quiet; then
             echo 'No version changes to commit'
           else
-            git add win/NexShell.csproj win/installer/NexShell.iss win/installer/package-win.ps1 .github/workflows/release-windows.yml
+            git add win/NexShell.csproj win/installer/NexShell.iss win/installer/package-win.ps1
             git commit -m "chore(release): v$V"
             git push origin HEAD:main
           fi

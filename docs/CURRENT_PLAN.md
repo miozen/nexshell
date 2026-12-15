@@ -16,7 +16,7 @@ NexShell 新仓库已完成干净起步：`main` 与 `dev` 同步，工作树仅
 - 监控口径统一：负载/CPU/内存与系统信息对齐，进程 TOP 双采样按 CPU 增量排序
 - 产物 setup-only：CI 与本地打包不再生成 zip；Inno Setup 换 NexShell 独立 AppId，避免复用旧 PixShell 安装目录
 - P1 修复：连接生命周期、损坏 JSON 闸门、凭据迁移、编辑器写回、传输安全、三后端对等、备份门禁、OpenSSH 回退、监控网卡保留
-- 本地验证：Release 构建 0 错误 / 0 警告，xUnit 114/114，脚本 `dash -n` 通过，三段版本 publish 注入验证通过；D-019 workflow 经 `actionlint` 零错误、写回 sed 4 处命中验证
+- 本地验证：Release 构建 0 错误 / 0 警告，xUnit 114/114，脚本 `dash -n` 通过，三段版本 publish 注入验证通过；D-019 workflow 经 `actionlint` 零错误、写回 sed 3 处命中验证
 
 ## Remaining
 

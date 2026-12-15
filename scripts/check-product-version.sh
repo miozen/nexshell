@@ -15,7 +15,8 @@ if grep -Fq 'const string AppVersion' win/MainWindow.xaml.cs; then
 fi
 check win/installer/NexShell.iss "#define MyAppVersion \"$version\""
 check win/installer/package-win.ps1 "[string]\$Version = '$version'"
-check .github/workflows/release-windows.yml "default: '$version'"
+# release-windows.yml 是禁用的遗留 workflow（if: false），且其 default 不再随发布写回
+# （GITHUB_TOKEN 无 workflows 权限，禁止 App 修改 .github/workflows/），故不参与版本对齐。
 check win/MainWindow.xaml.cs 'const string repo = "miozen/nexshell"'
 # 发布流程：语义版本 patch+1、防重入闸门、独立测试构建 workflow 必须存在。
 check .github/workflows/build.yml 'NEXT="$a.$b.$((10#$c + 1))"'

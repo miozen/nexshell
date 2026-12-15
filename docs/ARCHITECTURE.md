@@ -50,7 +50,7 @@ NexShell 是 Windows 原生 SSH、SFTP 与本机终端客户端。无独立服�
 
 ## 构建、运行与交付
 
-- 版本：源码维护稳定 SemVer 基线（当前 `0.2.0`）。正式发布时 CI 计算下一 patch（`0.2.1`、`0.2.2`…）、注入程序集/安装包/产物名，并把新版本写回 csproj/iss/package-win.ps1/release-windows.yml 后提交打 tag（详见 D-019）；UI 通过 `MainWindow.ReadAppVersion()` 从程序集版本动态读取显示。测试构建用源码当前版本，不自增。本地构建可用 `-BuildVersion` 覆盖。
+- 版本：源码维护稳定 SemVer 基线（当前 `0.2.0`）。正式发布时 CI 计算下一 patch（`0.2.1`、`0.2.2`…）、注入程序集/安装包/产物名，并把新版本写回 csproj/iss/package-win.ps1 三处后提交打 tag（详见 D-019；不写回 `.github/workflows/` 下的文件，因默认 token 无 `workflows` 权限）；UI 通过 `MainWindow.ReadAppVersion()` 从程序集版本动态读取显示。测试构建用源码当前版本，不自增。本地构建可用 `-BuildVersion` 覆盖。
 - 构建：`dotnet build win/NexShell.csproj -c Release`
 - 测试：`dotnet test win/tests/NexShell.Tests.csproj -c Release`
 - 发布：`dotnet publish win/NexShell.csproj -c Release -r win-x64 --self-contained true -o publish/win-x64`；打包见 [win/installer/package-win.ps1](../win/installer/package-win.ps1)。产物只保留一个 `NexShell-<版本>-win-x64-setup.exe`，不再生成 zip。
