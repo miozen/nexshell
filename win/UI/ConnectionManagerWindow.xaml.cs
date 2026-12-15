@@ -17,8 +17,6 @@ public partial class ConnectionManagerWindow : Window
     public Action<HostEntry>? OnEdit { get; set; }
     public Action<HostEntry>? OnDelete { get; set; }
     public Action? OnClose { get; set; }
-    /// <summary>＋分组：把当前无分组（"默认"）的主机移入新分组。</summary>
-    public Action<string>? OnCreateGroup { get; set; }
     /// <summary>分组重命名：旧名 → 新名。</summary>
     public Action<string, string>? OnRenameGroup { get; set; }
     /// <summary>删除分组：组内主机移回"默认"，不删主机。</summary>
@@ -150,14 +148,6 @@ public partial class ConnectionManagerWindow : Window
             start = VisualTreeHelper.GetParent(start);
         }
         return null;
-    }
-
-    private void NewGroup_Click(object sender, RoutedEventArgs e)
-    {
-        var name = PromptText("新建分组", "输入分组名称（当前分组为「默认」的主机会移入该分组）：", "");
-        if (string.IsNullOrEmpty(name)) return;
-        OnCreateGroup?.Invoke(name);
-        Reload();
     }
 
     private void RenameGroup(string oldName)

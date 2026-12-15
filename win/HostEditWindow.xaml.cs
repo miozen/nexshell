@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Windows;
@@ -20,7 +21,8 @@ public partial class HostEditWindow : Window
     /// <summary>用户新填写的密码；为 null 表示未改动，保留原有 DPAPI 凭据。</summary>
     public string? Password { get; private set; }
 
-    public HostEditWindow(HostEntry? existing)
+    /// <param name="groups">现有分组列表；下拉会预置这些分组并始终包含「默认」。</param>
+    public HostEditWindow(HostEntry? existing, IEnumerable<string>? groups = null)
     {
         InitializeComponent();
         SourceInitialized += (s, e) => NexShell.UI.WindowInterop.ApplyBackdrop(this, ThemeManager.IsDark);
@@ -47,7 +49,7 @@ public partial class HostEditWindow : Window
         HostBox.Text = Entry.Host;
         PortBox.Text = Entry.Port.ToString();
         UserBox.Text = Entry.Username;
-        GroupBox.Text = string.IsNullOrWhiteSpace(Entry.Group) ? "默认" : Entry.Group;
+        FillGroups(groups);
         var osSel = OsBox.Items.Cast<ComboBoxItem>().FirstOrDefault(i => string.Equals((string)i.Content, Entry.OsId, StringComparison.OrdinalIgnoreCase));
         if (osSel != null)
         {
@@ -75,6 +77,25 @@ public partial class HostEditWindow : Window
         var sel = ProxyBox.Items.Cast<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == Entry.ProxyId);
         ProxyBox.SelectedItem = sel ?? ProxyBox.Items[0];
 
+    }
+
+    /// <summary>空/空白分组统一为「默认」，不引入「无分组」概念。</summary>
+    public static string NormalizeGroup(string? group)
+        => string.IsNullOrWhiteSpace(group) ? "默认" : group.Trim();
+
+    private void FillGroups(IEnumerable<string>? groups)
+    {
+        GroupBox.Items.Clear();
+        GroupBox.Items.Add("默认");
+        if (groups != null)
+        {
+            foreach (var g in groups.Select(NormalizeGroup).Distinct(StringComparer.Ordinal))
+                if (g != "默认") GroupBox.Items.Add(g);
+        }
+        var current = NormalizeGroup(Entry.Group);
+        if (!GroupBox.Items.Cast<string>().Contains(current, StringComparer.Ordinal))
+            GroupBox.Items.Add(current);
+        GroupBox.Text = current;
     }
 
     private void Card_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -133,7 +154,7 @@ public partial class HostEditWindow : Window
         Entry.Host = host;
         Entry.Port = port;
         Entry.Username = user;
-        Entry.Group = string.IsNullOrWhiteSpace(GroupBox.Text) ? "默认" : GroupBox.Text.Trim();
+        Entry.Group = NormalizeGroup(GroupBox.Text);
         Entry.OsId = (OsBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "";
         Entry.KeyPath = KeyPathBox.Text.Trim();
         Entry.ProxyId = (ProxyBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "";

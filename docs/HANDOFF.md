@@ -1,7 +1,7 @@
 # 开发接力状态
 
-- **Last Updated**: 2026-12-15（D-019 首次正式发布成功：tag v0.2.1、Release 含 setup.exe；main/dev 同步到写回提交 994df13）
-- **Current Branch**: `dev` 与 `main` 同步指向同一 NexShell 状态（当前提交以 `git log -1` 为准）
+- **Last Updated**: 2026-12-15（连接管理器 UX 改造完成：分组下拉、保持窗口、清空历史二次确认）
+- **Current Branch**: `dev` 领先 `main`（首发成功后的文档状态 + 本次 UX 改动，暂不合并以免触发 `0.2.2` 发布）
 - **Working Tree**: **CLEAN**（构建产物与 `.workbuddy-ai/` 不进 Git）
 - **Repository**: `origin = ssh://git@ssh.github.com:443/miozen/nexshell.git`；旧仓库仅保留 fetch，push 已禁用
 - **Project**: Windows-only 自用 SSH / SFTP 客户端；macOS、AI/Agent/CLI/MCP/WebSSH 与旧项目品牌历史均不在当前树中
@@ -15,10 +15,11 @@
   - 产物改为 setup-only：CI 删除 zip 步骤与上传，`package-win.ps1` 不再生成 zip，Inno Setup 换 NexShell 独立 AppId
   - D-019 发布流程：`actionlint 1.7.7` 对 build.yml / build-test.yml 零错误；写回 sed 在临时副本 3 处（csproj/iss/package-win.ps1）全部命中；`0.2.0 -> 0.2.1` 计算正确；防重入条件 `needs`/`outputs` 引用校验通过
   - 首次发布 run 49455531669：prepare + windows 成功（构建/测试/安装包 OK），release 失败于 push——`GITHUB_TOKEN` 无 `workflows` 权限，拒绝对 `release-windows.yml` 的修改；已修复为不写回 workflow 文件（详见 D-019 修订）
+  - 连接管理器 UX 改造后再次本地验证：`dotnet build -c Release` 0/0、`dotnet test -c Release` 114/114、`git diff --check` 与 `check-product-version.sh` 均通过
 - **Validation Pending / Environment-Limited**:
   - 6 项人工 GUI 冒烟（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第八至十节）
   - 实时 `sshd` / 代理 / 旧算法协议回环：`Environment-Limited`（本机与 WSL 无 Docker / `openssh-server`）
   - 首次真实自动发布已完成：run 49487908833 success，tag `v0.2.1`，Release `NexShell 0.2.1` 含 `NexShell-0.2.1-win-x64-setup.exe`（51.3 MB）；防重入生效，未二次发布
-- **Behavior Notes**: WebDAV 上传/恢复需先在备份选项中启用保存；非 FIDO2 OpenSSH 回退要求有私钥、无代理且系统装有 `ssh.exe`；旧版配置目录数据不会被读取。发布只在 main 发生，dev 不要手动改版本号（避免合并冲突）
-- **Exact Next Action**: 等待用户批准 `dev → main` 后触发首次自动发布（首个版本 `0.2.1`）；后续所有推送仅到 `origin`（`miozen/nexshell`），旧仓库 push 保持禁用
-- **Cross-machine Ready**: **YES**（新仓库 `main` 与 `dev` 已同步）
+- **Behavior Notes**: WebDAV 上传/恢复需先在备份选项中启用保存；非 FIDO2 OpenSSH 回退要求有私钥、无代理且系统装有 `ssh.exe`；旧版配置目录数据不会被读取。发布只在 main 发生，dev 不要手动改版本号（避免合并冲突）。连接管理器的分组字段现在是可编辑下拉：可选现有分组、可直接输入新分组，空值统一归「默认」；新增/编辑主机不再关闭连接管理器，保存后自动 Reload；「＋分组」按钮已移除，改主机分组走编辑窗口；清空最近连接历史增加二次确认。代理管理模态（U-6）保持不变
+- **Exact Next Action**: 等待用户确认后再把 `dev` 合并到 `main` 以触发 `0.2.2` 发布；新 UI 交互需按 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第十一节做人工冒烟；后续所有推送仅到 `origin`（`miozen/nexshell`），旧仓库 push 保持禁用
+- **Cross-machine Ready**: **YES**（新仓库已建立；`dev` 含 UX 改动，`main` 为已发布基线）

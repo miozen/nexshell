@@ -23,8 +23,6 @@
                     FontSize="11" Padding="10,3" Click="Close_Click"/>
             <Button DockPanel.Dock="Right" Content="＋主机" Tag="Primary" Style="{StaticResource PillButton}"
                     FontSize="11" Padding="10,3" Margin="0,0,6,0" Click="New_Click"/>
-            <Button DockPanel.Dock="Right" Content="＋分组" Style="{StaticResource PillButton}"
-                    FontSize="11" Padding="10,3" Margin="0,0,6,0" Click="NewGroup_Click"/>
             <TextBlock Text="连接管理器" FontSize="13" FontWeight="SemiBold"
                        Foreground="{DynamicResource BrushText}" VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis"/>

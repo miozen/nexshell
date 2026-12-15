@@ -80,7 +80,17 @@ public partial class QuickConnectView : UserControl
     }
 
     private void New_Click(object sender, RoutedEventArgs e) => OnNew?.Invoke();
-    private void Clear_Click(object sender, RoutedEventArgs e) { OnClear?.Invoke(); Reload(); }
+    private void Clear_Click(object sender, RoutedEventArgs e)
+    {
+        var count = HostsProvider?.Invoke()?.Count ?? 0;
+        if (count == 0) return;
+        if (MessageBox.Show(Application.Current?.MainWindow,
+                $"确定清空最近连接历史（{count} 条）？此操作不会删除主机。",
+                "NexShell", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            return;
+        OnClear?.Invoke();
+        Reload();
+    }
     private void Back_Click(object sender, RoutedEventArgs e) => OnBack?.Invoke();
     private void LocalTerm_Click(object sender, RoutedEventArgs e)
     {

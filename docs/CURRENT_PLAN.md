@@ -2,7 +2,7 @@
 
 ## Current Phase
 
-NexShell 新仓库已完成干净起步：`main` 与 `dev` 同步，工作树仅含 Windows 端；P1 数据安全、UI 闭环、回退与监控修复均已包含。等待人工 GUI 冒烟反馈。
+NexShell 新仓库已完成干净起步，工作树仅含 Windows 端；P1 数据安全、UI 闭环、回退与监控修复均已包含，首次发布 `v0.2.1` 已完成。`dev` 已包含连接管理器 UX 改造并领先 `main`，暂不合并以免触发 `0.2.2`；等待人工 GUI 冒烟反馈。
 
 ## Goal
 
@@ -12,7 +12,9 @@ NexShell 新仓库已完成干净起步：`main` 与 `dev` 同步，工作树仅
 
 - 全仓库对齐 NexShell：文件名、命名空间、配置目录、日志、CI 产物、安装包与 README 均为新名称
 - 新仓库 `miozen/nexshell` 以单一根提交开始，无 macOS 与旧项目历史
-- 语义递增发布流程（D-019）：源码维护稳定版本 `0.2.0`，发布时 CI patch+1 并写回/打 tag/发 Release；新增 build-test.yml 手动测试构建；UI 从程序集版本动态读取
+- 首次正式发布成功：tag `v0.2.1`，Release `NexShell 0.2.1` 含 `NexShell-0.2.1-win-x64-setup.exe`；防重入生效，无二次发布
+- 语义递增发布流程（D-019）：源码维护稳定版本由 CI 写回为 `0.2.1`，后续发布时 CI patch+1 并写回/打 tag/发 Release；新增 build-test.yml 手动测试构建；UI 从程序集版本动态读取
+- 连接管理器 UX：分组改为可编辑下拉（选现有分组 / 输入新分组，空值归「默认」），移除「＋分组」按钮；新增/编辑主机保持连接管理器打开并在保存后 Reload；清空最近连接历史增加二次确认
 - 监控口径统一：负载/CPU/内存与系统信息对齐，进程 TOP 双采样按 CPU 增量排序
 - 产物 setup-only：CI 与本地打包不再生成 zip；Inno Setup 换 NexShell 独立 AppId，避免复用旧 PixShell 安装目录
 - P1 修复：连接生命周期、损坏 JSON 闸门、凭据迁移、编辑器写回、传输安全、三后端对等、备份门禁、OpenSSH 回退、监控网卡保留
@@ -21,8 +23,9 @@ NexShell 新仓库已完成干净起步：`main` 与 `dev` 同步，工作树仅
 ## Remaining
 
 - 6 项人工 GUI 冒烟（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第八至十节）
+- 新增 3 项连接管理器 UX 人工冒烟（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第十一节）
 - 实时 `sshd` / 代理 / 旧算法回环：`Environment-Limited`
-- 首次真实自动发布（首个版本 `0.2.1`，CI 写回+打 tag+Release）：`Pending`，需 `dev → main` 用户批准
+- 下次发版（`0.2.2`）：需用户确认后把 `dev` 合并到 `main`，CI 自动发布
 
 ## Validation
 
@@ -33,4 +36,4 @@ NexShell 新仓库已完成干净起步：`main` 与 `dev` 同步，工作树仅
 
 ## Next Action
 
-等待用户批准 `dev → main` 后触发首次自动发布（`0.2.1`）；6 项人工 GUI 冒烟仍可并行执行。后续推送仅到 `origin`（`miozen/nexshell`），旧仓库 push 保持禁用。
+等待用户确认后把 `dev` 合并到 `main` 触发 `0.2.2` 发布；6 项既有 + 3 项连接管理器 UX 人工 GUI 冒烟可并行执行。后续推送仅到 `origin`（`miozen/nexshell`），旧仓库 push 保持禁用。

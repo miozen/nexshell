@@ -66,7 +66,9 @@
 
             <TextBlock Grid.Row="7" Grid.Column="0" Text="分组" VerticalAlignment="Center" Margin="0,4"
                        Foreground="{DynamicResource BrushMuted}"/>
-            <TextBox   Grid.Row="7" Grid.Column="1" Name="GroupBox" Text="默认" Margin="8,4,0,4"/>
+            <!-- 可编辑下拉：既能选现有分组，也能直接输入新分组；空值一律归一化为「默认」。 -->
+            <ComboBox Grid.Row="7" Grid.Column="1" Name="GroupBox"
+                      IsEditable="True" StaysOpenOnEdit="True" Text="默认" Margin="8,4,0,4"/>
 
             <TextBlock Grid.Row="8" Grid.Column="0" Text="系统" VerticalAlignment="Center" Margin="0,4"
                        Foreground="{DynamicResource BrushMuted}"/>

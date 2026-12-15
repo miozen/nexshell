@@ -273,20 +273,16 @@ public partial class MainWindow : Window
             Owner = this,
             HostsProvider = () => _hosts.ToList(),
             OnConnect = h => { _connMgrWin?.Close(); ConnectToHost(h); },
-            OnNew = () => { _connMgrWin?.Close(); NewHostFlow(); },
-            OnEdit = h => { _connMgrWin?.Close(); EditHostFlow(h); },
+            // 新增/编辑主机时保持连接管理器打开；编辑弹窗以它为 Owner，保存后直接 Reload。
+            OnNew = () => NewHostFlow((Window?)_connMgrWin ?? this),
+            OnEdit = h => EditHostFlow(h, (Window?)_connMgrWin ?? this),
             OnDelete = DeleteHostFlow,
-            OnCreateGroup = name =>
-            {
-                Log.Info($"新建分组 {name}", "hosts");
-                foreach (var h in _hosts.Where(h => string.IsNullOrWhiteSpace(h.Group) || h.Group == "默认")) h.Group = name;
-                PersistHosts();
-                RefreshHostViews();
-            },
             OnRenameGroup = (oldName, newName) =>
             {
-                Log.Info($"分组重命名 {oldName} → {newName}", "hosts");
-                foreach (var h in _hosts.Where(h => (string.IsNullOrWhiteSpace(h.Group) ? "默认" : h.Group) == oldName)) h.Group = newName;
+                var next = HostEditWindow.NormalizeGroup(newName);
+                if (next == HostEditWindow.NormalizeGroup(oldName)) return;
+                Log.Info($"分组重命名 {oldName} → {next}", "hosts");
+                foreach (var h in _hosts.Where(h => HostEditWindow.NormalizeGroup(h.Group) == oldName)) h.Group = next;
                 PersistHosts();
                 RefreshHostViews();
             },
@@ -306,9 +302,15 @@ public partial class MainWindow : Window
     // =====================================================================
     // 主机增删改（连接管理器 / 快速连接 共用）
     // =====================================================================
-    private void NewHostFlow()
+    private IEnumerable<string> ExistingGroups()
+        => _hosts.Select(h => HostEditWindow.NormalizeGroup(h.Group))
+                 .Distinct(StringComparer.Ordinal);
+
+    private void NewHostFlow() => NewHostFlow(this);
+
+    private void NewHostFlow(Window owner)
     {
-        var dlg = new HostEditWindow(null) { Owner = this };
+        var dlg = new HostEditWindow(null, ExistingGroups()) { Owner = owner };
         if (dlg.ShowDialog() != true) return;
         try
         {
@@ -323,9 +325,11 @@ public partial class MainWindow : Window
         }
     }
 
-    private void EditHostFlow(HostEntry host)
+    private void EditHostFlow(HostEntry host) => EditHostFlow(host, this);
+
+    private void EditHostFlow(HostEntry host, Window owner)
     {
-        var dlg = new HostEditWindow(host) { Owner = this };
+        var dlg = new HostEditWindow(host, ExistingGroups()) { Owner = owner };
         if (dlg.ShowDialog() != true) return;
         try
         {
