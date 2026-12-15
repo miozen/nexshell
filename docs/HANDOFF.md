@@ -1,11 +1,11 @@
 # 开发接力状态
 
-- **Last Updated**: 2026-12-15（D-019 首次发布失败修复：写回排除 workflow 文件，规避 token 无 workflows 权限；待重跑发布）
+- **Last Updated**: 2026-12-15（D-019 首次正式发布成功：tag v0.2.1、Release 含 setup.exe；main/dev 同步到写回提交 994df13）
 - **Current Branch**: `dev` 与 `main` 同步指向同一 NexShell 状态（当前提交以 `git log -1` 为准）
 - **Working Tree**: **CLEAN**（构建产物与 `.workbuddy-ai/` 不进 Git）
 - **Repository**: `origin = ssh://git@ssh.github.com:443/miozen/nexshell.git`；旧仓库仅保留 fetch，push 已禁用
 - **Project**: Windows-only 自用 SSH / SFTP 客户端；macOS、AI/Agent/CLI/MCP/WebSSH 与旧项目品牌历史均不在当前树中
-- **Version**: 源码维护稳定 SemVer 基线 `0.2.0`；发布时 CI 自动 patch+1（`0.2.1`…）并写回源码、打 tag、发 Release（D-019）；UI 从程序集版本动态读取显示；测试构建用当前版本不自增；本地 `win/build.ps1 -BuildVersion` 可覆盖
+- **Version**: 源码维护稳定 SemVer，当前 `0.2.1`（首次发布已由 CI 从 0.2.0 patch+1 写回）；后续发布 CI 自动 +1 并写回、打 tag、发 Release（D-019）；UI 从程序集版本动态读取显示；测试构建用当前版本不自增；本地 `win/build.ps1 -BuildVersion` 可覆盖
 - **Validation Performed**:
   - `dotnet build win/NexShell.csproj -c Release`：0 错误 / 0 警告
   - `dotnet test win/tests/NexShell.Tests.csproj -c Release`：114/114 通过
@@ -18,7 +18,7 @@
 - **Validation Pending / Environment-Limited**:
   - 6 项人工 GUI 冒烟（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第八至十节）
   - 实时 `sshd` / 代理 / 旧算法协议回环：`Environment-Limited`（本机与 WSL 无 Docker / `openssh-server`）
-  - 首次真实发布（CI 写回 + 打 tag + Release）：`Pending`，需 `dev → main` 用户批准
+  - 首次真实自动发布已完成：run 49487908833 success，tag `v0.2.1`，Release `NexShell 0.2.1` 含 `NexShell-0.2.1-win-x64-setup.exe`（51.3 MB）；防重入生效，未二次发布
 - **Behavior Notes**: WebDAV 上传/恢复需先在备份选项中启用保存；非 FIDO2 OpenSSH 回退要求有私钥、无代理且系统装有 `ssh.exe`；旧版配置目录数据不会被读取。发布只在 main 发生，dev 不要手动改版本号（避免合并冲突）
 - **Exact Next Action**: 等待用户批准 `dev → main` 后触发首次自动发布（首个版本 `0.2.1`）；后续所有推送仅到 `origin`（`miozen/nexshell`），旧仓库 push 保持禁用
 - **Cross-machine Ready**: **YES**（新仓库 `main` 与 `dev` 已同步）
