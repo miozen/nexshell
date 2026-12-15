@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <Version>0.2.0</Version>
+    <AssemblyVersion>0.2.0.0</AssemblyVersion>
+    <FileVersion>0.2.0.0</FileVersion>
+    <!-- DPI 感知清单：不加的话 WPF 外壳被位图拉伸、WebView2 终端按真实 DPI 渲染，内外缩放对不上 -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ApplicationIcon>Resources/AppIcon.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3065.39" />
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="web\**" CopyToOutputDirectory="PreserveNewest" />
+    <!-- QC logo / 状态栏等运行时读取；exe 图标仍走 ApplicationIcon=.ico -->
+    <Resource Include="Resources\AppIcon.png" />
+    <Content Include="Resources\AppIcon.png" CopyToOutputDirectory="PreserveNewest" Link="Resources\AppIcon.png" />
+    <Content Include="Resources\AppIcon.ico" CopyToOutputDirectory="PreserveNewest" Link="Resources\AppIcon.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 排除独立测试工程，避免被默认源码通配符扫入生产 WPF 应用。 -->
+    <Compile Remove="tests\**\*.cs" />
+  </ItemGroup>
+</Project>

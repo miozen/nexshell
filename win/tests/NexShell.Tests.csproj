@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Store\HostEntryFields.cs" Link="Store\HostEntryFields.cs" />
+    <Compile Include="..\Store\BackupSettingsStore.cs" Link="Store\BackupSettingsStore.cs" />
+    <Compile Include="..\Store\LocalFileTransaction.cs" Link="Store\LocalFileTransaction.cs" />
+    <Compile Include="..\Store\KnownHosts.cs" Link="Store\KnownHosts.cs" />
+    <Compile Include="..\Store\SshHostKeyGuard.cs" Link="Store\SshHostKeyGuard.cs" />
+    <Compile Include="..\Store\WebDavSecurityPolicy.cs" Link="Store\WebDavSecurityPolicy.cs" />
+    <Compile Include="..\Store\AsyncTaskObserver.cs" Link="Store\AsyncTaskObserver.cs" />
+    <Compile Include="..\Proxy\ProxyPolicy.cs" Link="Proxy\ProxyPolicy.cs" />
+    <Compile Include="..\Proxy\ProxyCredentialMigration.cs" Link="Proxy\ProxyCredentialMigration.cs" />
+    <Compile Include="..\Store\ConfigCredentialRedaction.cs" Link="Store\ConfigCredentialRedaction.cs" />
+    <Compile Include="..\Terminal\TerminalOutputBatcher.cs" Link="Terminal\TerminalOutputBatcher.cs" />
+    <Compile Include="..\Terminal\TerminalSerialWriter.cs" Link="Terminal\TerminalSerialWriter.cs" />
+    <Compile Include="..\Terminal\ConnectionLifecycle.cs" Link="Terminal\ConnectionLifecycle.cs" />
+    <Compile Include="..\Terminal\OpenSshFallbackPolicy.cs" Link="Terminal\OpenSshFallbackPolicy.cs" />
+    <Compile Include="..\Monitor\NetworkInterfaceSelection.cs" Link="Monitor\NetworkInterfaceSelection.cs" />
+    <Compile Include="..\Highlight\SemanticHighlight.cs" Link="Highlight\SemanticHighlight.cs" />
+    <Compile Include="..\Store\QuickCommands.cs" Link="Store\QuickCommands.cs" />
+    <Compile Include="..\Store\ReleaseSelection.cs" Link="Store\ReleaseSelection.cs" />
+    <Compile Include="..\Store\CommandSuggestions.cs" Link="Store\CommandSuggestions.cs" />
+    <Compile Include="..\Store\TransferTasks.cs" Link="Store\TransferTasks.cs" />
+    <Compile Include="..\Sftp\SftpConnectionEpoch.cs" Link="Sftp\SftpConnectionEpoch.cs" />
+    <Compile Include="..\Sftp\RemoteFileName.cs" Link="Sftp\RemoteFileName.cs" />
+    <Compile Include="..\Sftp\RemoteDirectoryRefreshCoordinator.cs" Link="Sftp\RemoteDirectoryRefreshCoordinator.cs" />
+    <Compile Include="..\Sftp\RemoteTextEncoding.cs" Link="Sftp\RemoteTextEncoding.cs" />
+    <Compile Include="..\Sftp\RemoteFileOverwrite.cs" Link="Sftp\RemoteFileOverwrite.cs" />
+    <Compile Include="..\Sftp\SftpTransfer.cs" Link="Sftp\SftpTransfer.cs" />
+    <Compile Include="..\Sftp\ScpLsParser.cs" Link="Sftp\ScpLsParser.cs" />
+    <Compile Include="..\UI\MonitorScript.cs" Link="UI\MonitorScript.cs" />
+    <Compile Include="..\Monitor\SysInfoParser.cs" Link="Monitor\SysInfoParser.cs" />
+    <Compile Include="..\Monitor\RemoteScripts.cs" Link="Monitor\RemoteScripts.cs" />
+  </ItemGroup>
+</Project>

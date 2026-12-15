@@ -1,0 +1,2822 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using static System.Windows.Visibility;
+using NexShell.Logging;
+using NexShell.Proxy;
+using NexShell.UI;
+using Renci.SshNet.Common;
+
+namespace NexShell;
+
+/// <summary>
+/// NexShell Windows 原生端主窗口（新布局，对齐 mac 重做后的五区布局）。
+///
+/// 顶栏：折叠侧栏/连接管理器/新建连接 | 会话胶囊 tab | ＋快速连接 … 主题/工具/汉堡。
+/// 侧栏：服务器监控仪表盘（<see cref="UI.MonitorSidebar"/>，非主机列表）；可整块折叠为窄轨。
+/// 工作区：无会话 → 快速连接落地页(<see cref="UI.QuickConnectView"/>)；有会话 → 终端。
+///   命令栏在坞上方；底部坞单行 [文件][命令] + 文件操作图标，整体可折叠到 0 高。
+/// 主机列表只在「连接管理器」弹层(<see cref="UI.ConnectionManagerOverlay"/>)里维护。
+/// </summary>
+public partial class MainWindow : Window
+{
+    private readonly ObservableCollection<HostEntry> _hosts = new();
+    private string _htmlPath = "";
+    /// <summary>与 csproj / mac CFBundleShortVersionString 对齐的展示与更新比较版本。</summary>
+    public const string AppVersion = "0.2.0";
+
+    private bool _sideCollapsed;
+    private double _sidebarWidth = UiStore.Load().SidebarWidth;
+    private bool _dockCollapsed;
+    private bool _showingQuickConnect;
+    // 底部坞高度：对齐 mac nexshell.bottomHeight（默认 230，下限 200）
+    private double _dockHeight = Math.Max(200, UiStore.Load().BottomHeight > 0 ? UiStore.Load().BottomHeight : 230);
+    /// <summary>GitHub #2：GridSplitter 夹在 Auto 命令栏与坞之间，PreviousAndNext 拖不动终端↔坞。
+    /// 改 Mac 式：在分隔条上自管拖高，直接改 DockRow 高度。</summary>
+    private bool _dockDragging;
+    private double _dockDragStartY;
+    private double _dockDragStartH;
+
+    private string _downloadDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+
+    // S2：备份启用开关从磁盘恢复（默认全部关闭），不再是只在内存中生效的假开关。
+    private HashSet<string> _backupEnabled = Store.BackupSettingsStore.Load();
+
+    private readonly DispatcherTimer _monitorTimer = new() { Interval = TimeSpan.FromSeconds(3) };
+    /// <summary>PollMonitor 单飞：3s tick + 切 tab 可能重叠，避免并发 Exec mon 卡顿（GitHub #2 流畅度）。</summary>
+    private int _pollMonitorBusy;
+    // 所有会话断开/重连/关标签共用同一生命周期门；必须在旧 SFTP 和 SSH 收尾后才允许新握手。
+    private readonly SemaphoreSlim _sessionLifecycleGate = new(1, 1);
+    private int _reconnectQueued;
+    private int _disconnectQueued;
+    private TerminalSession? _lifecycleDisconnectingSession;
+    // 切 tab 后 PollMonitor 防抖：避免 SelectionChanged 立刻再 Exec mon 叠 3s tick
+    private DateTime _lastPollKick = DateTime.MinValue;
+    private DateTime _lastPingAt = DateTime.MinValue;
+    // 公开给 TerminalSession：拖坞期间跳过 pixFit（避免 SizeChanged 风暴）
+    internal bool SuppressTerminalFit;
+
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        SidebarColumn.Width = new GridLength(_sidebarWidth);
+        Loaded += OnLoaded;
+        Closed += OnClosed;
+        Sessions.SelectionChanged += OnTabSelectionChanged;
+        _monitorTimer.Tick += (_, _) => _ = PollMonitor();
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        Log.Banner(AppVersion);
+        ThemeManager.Initialize();   // 读回上次选的主题（之前 Windows 端主题完全没持久化）
+        HighlightColors.Load();
+        // 恢复上次坞高度（GridLength 默认 230，这里覆盖成 prefs；下限 200 对齐 mac）
+        if (_dockHeight >= 200)
+            DockRow.Height = new GridLength(_dockHeight);
+        SourceInitialized += MainWindow_SourceInitialized;
+
+        Terminal.TermSchemeStore.Load();
+        Terminal.TermSchemeStore.Changed += scheme =>
+        {
+            // 设置里选了新配色 → 广播给所有已开的会话 tab（不止当前活动的）。
+            foreach (var obj in Sessions.Items)
+                if (obj is TabItem { Tag: TerminalSession s }) s.ApplyTermScheme(scheme);
+        };
+        Terminal.TermBackgroundStore.Load();
+        Terminal.TermBackgroundStore.Changed += hex =>
+        {
+            // 终端右键菜单「设置背景/恢复配色默认」→ 广播给所有已开的会话 tab（对齐 mac applyTermBackground）。
+            foreach (var obj in Sessions.Items)
+                if (obj is TabItem { Tag: TerminalSession s }) s.ApplyBackgroundOverride(hex);
+        };
+        _htmlPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web", "terminal.html");
+
+        foreach (var h in HostStore.Load()) _hosts.Add(h);
+
+        // 连接管理器弹层：主机的增删改连全部在这里，侧栏不再放主机列表。
+        // 现在为独立窗口，在 ShowConnectionManager() 中实例化。
+
+        // 快速连接/历史落地页。
+        QuickConnectPanel.HostsProvider = () => RecentsStore.RecentHosts(_hosts);
+        QuickConnectPanel.HasPassword = h => CredentialStore.GetPassword(h.Id) != null;
+        QuickConnectPanel.OnConnect = ConnectToHost;
+        QuickConnectPanel.OnEdit = EditHostFlow;
+        QuickConnectPanel.OnNew = NewHostFlow;
+        QuickConnectPanel.OnClear = () => { RecentsStore.ClearRecents(); QuickConnectPanel.Reload(); };
+        // logo → 应用内本机终端（不弹 wt/cmd）
+        QuickConnectPanel.OnLocalTerminal = () => _ = OpenLocalTerminalSession();
+        // 有会话时从 QC 返回当前终端（对齐 mac QuickConnect.onBack）
+        // 离 QC 只走 LeaveQuickConnect：先收 QC 再亮 HWND，禁止单独 SetSessionViewsVisible(true)
+        QuickConnectPanel.OnBack = () =>
+        {
+            LeaveQuickConnect();
+            if (Sessions.SelectedItem is TabItem { Tag: TerminalSession s })
+            {
+                try { s.View.Focus(); } catch { /* ignore */ }
+            }
+        };
+        QuickConnectPanel.Reload(); // <- Added to fix history not showing by default
+
+        // 工具面板（宫格图标 flyout）。
+        ToolsFlyout.SessionsProvider = BuildSessionTitles;
+        ToolsFlyout.OnSelectSession = i => { if (i >= 0 && i < Sessions.Items.Count) Sessions.SelectedIndex = i; };
+        ToolsFlyout.OnExec = async cmd => ActiveSession != null ? await ActiveSession.ExecAsync(cmd) : "";
+        ToolsFlyout.OnPickDownloadDir = PickDownloadDir;
+        ToolsFlyout.OnOpenDownloadDir = () => { try { Process.Start(new ProcessStartInfo(_downloadDir) { UseShellExecute = true }); } catch { } };
+        // 工具面板走独立 Owner 窗口（ToolsPanel.Show/EnsureHost），不再藏 WebView2。
+        ToolsFlyout.OnClose = () => { /* HideFlyout 已关窗；终端 HWND 从未隐藏 */ };
+
+        ConnectAnim.OnCancel += () =>
+        {
+            if (Sessions.SelectedItem is TabItem item) CloseTab(item);
+        };
+        ConnectAnim.OnRetry += () =>
+        {
+            if (Sessions.SelectedItem is TabItem item) _ = ReconnectInPlaceAsync(item);
+        };
+        ToolsFlyout.SetDownloadPath(_downloadDir);
+
+        // 侧栏监控仪表盘。
+        Monitor.OnCopyIp += () => { var ip = ActiveSession?.SourceHost?.Host; if (!string.IsNullOrEmpty(ip)) Clipboard.SetText(ip); };
+        Monitor.OnSysInfo += () => _ = ShowSysInfo();
+        Monitor.OnNetworkInterfaceChanged += KickPollMonitorDebounced;
+        // 侧栏状态行按钮：已连接 → 手动断开；已断开 → 原地重连；没有会话 → 打开连接管理器选主机。
+        Monitor.OnToggleConnection += () =>
+        {
+            if (Sessions.SelectedItem is not TabItem item) { ShowConnectionManager(); return; }
+            if (ActiveSession is { Connected: true }) { MenuDisconnect(); }
+            else { _ = ReconnectInPlaceAsync(item); }
+        };
+
+        // SFTP 面板：路径变化同步到坞行的共享路径标签；双击文件→内置编辑器；右键"插入命令框"。
+        Sftp.OnPathChange += p => DockPathText.Text = p;
+        Sftp.OnOpenFile += OpenEditor;
+        Sftp.OnInsertToCommand += InsertToCommandBox;
+        // P0：SFTP 与终端完全独立，禁止 OnUserNavigate → 终端 cd 联动
+        // Sftp.OnUserNavigate += SyncTerminalCd;
+        // 智能打包传输需要远端执行命令能力（tar 打包/解包/清理），复用当前活动会话的 ExecAsync。
+        Sftp.ExecRunner = cmd => ActiveSession != null ? ActiveSession.ExecAsync(cmd) : Task.FromResult("");
+
+        // 命令板：目标下拉数据源(全部会话+连接状态) + 发送回调(解析 当前/所有已连接/指定会话)，
+        // 对齐 mac cmdPanel.sessionsProvider / cmdPanel.onSendTo（AppDelegate+Layout.swift）。
+        Cmds.SessionsProvider = BuildSessionConnStates;
+        Cmds.OnSendTo = SendToCommandTarget;
+
+        UpdateWorkCenterVisibility();
+        ThemeBtn.Content = ThemeManager.IsDark ? "\uE708" : "\uE706";  // Segoe MDL2: 月/日，单色随主题
+        _monitorTimer.Start();
+        StateChanged += (_, __) => UpdateMaxButtonGlyph();   // Win+↑/双击顶栏也要同步图标
+
+        // 注册独立 ToolsFlyout 窗口的关闭控制，确保 Esc/Outside Click / Alt-Tab 均能正常关闭
+        PreviewMouseLeftButtonDown += MainWindow_PreviewMouseLeftButtonDown;
+        PreviewKeyDown += MainWindow_PreviewKeyDown;
+        LocationChanged += (s, ev) => CloseToolsFlyout();
+        SizeChanged += (s, ev) => CloseToolsFlyout();
+        StateChanged += (s, ev) => CloseToolsFlyout();
+    }
+
+    private void MainWindow_SourceInitialized(object? sender, EventArgs e)
+    {
+        WindowInterop.ApplyBackdrop(this, ThemeManager.IsDark);
+    }
+
+    private void UpdateChildWindowsSize()
+    {
+        // 只跟随移动「显式 opt-in」的大面板；弹出式对话框/工具/连接管理器禁止被 0.85 主窗拉伸（会重叠、比主窗还大）。
+        foreach (Window w in Application.Current.Windows)
+        {
+            if (w == this || w.Owner != this) continue;
+            if (Equals(w.Tag, "NoAutoResize")) continue;
+            if (w.WindowStyle is WindowStyle.ToolWindow or WindowStyle.None) continue;
+            if (w.SizeToContent != SizeToContent.Manual) continue;
+            if (w.ResizeMode is ResizeMode.NoResize or ResizeMode.CanResizeWithGrip) continue;
+            if (w is UI.ConnectionManagerWindow or HostEditWindow) continue;
+            string typeName = w.GetType().Name;
+            if (typeName.Contains("Connection") || typeName.Contains("HostEdit") ||
+                typeName.Contains("Tools") || typeName.Contains("ToolResult")) continue;
+            // 名称/标题启发式：编辑主机、工具、连接管理器、密钥等
+            var title = w.Title ?? "";
+            if (title.Contains("主机", StringComparison.Ordinal) ||
+                title.Contains("连接", StringComparison.Ordinal) ||
+                title.Contains("工具", StringComparison.Ordinal) ||
+                title.Contains("密钥", StringComparison.Ordinal) ||
+                title.Contains("指纹", StringComparison.Ordinal) ||
+                title.Contains("代理", StringComparison.Ordinal) ||
+                title.Contains("设置", StringComparison.Ordinal))
+                continue;
+            if (w.MaxWidth is > 0 and < 600) continue;
+            if (w.ActualWidth > 0 && w.ActualWidth < 420) continue;
+
+            // 仅对真正的大附属窗（如系统信息）做跟随缩放，且不放大超过 Max*
+            var targetWidth = Math.Max(w.MinWidth > 0 ? w.MinWidth : 400, ActualWidth * 0.85);
+            var targetHeight = Math.Max(w.MinHeight > 0 ? w.MinHeight : 300, ActualHeight * 0.85);
+            if (w.MaxWidth > 0 && !double.IsInfinity(w.MaxWidth)) targetWidth = Math.Min(targetWidth, w.MaxWidth);
+            if (w.MaxHeight > 0 && !double.IsInfinity(w.MaxHeight)) targetHeight = Math.Min(targetHeight, w.MaxHeight);
+            if (Math.Abs(w.Width - targetWidth) > 1) w.Width = targetWidth;
+            if (Math.Abs(w.Height - targetHeight) > 1) w.Height = targetHeight;
+            w.Left = this.Left + (this.ActualWidth - w.Width) / 2;
+            w.Top = this.Top + (this.ActualHeight - w.Height) / 2;
+        }
+    }
+
+    protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
+    {
+        base.OnRenderSizeChanged(sizeInfo);
+        UpdateChildWindowsSize();
+    }
+
+    protected override void OnLocationChanged(EventArgs e)
+    {
+        base.OnLocationChanged(e);
+        UpdateChildWindowsSize();
+    }
+
+    private ConnectionManagerWindow? _connMgrWin;
+    private UI.SysInfoWindow? _sysInfoWin;
+    private void ShowConnectionManager()
+    {
+        if (_connMgrWin != null && _connMgrWin.IsLoaded)
+        {
+            _connMgrWin.Focus();
+            return;
+        }
+
+        _connMgrWin = new ConnectionManagerWindow
+        {
+            Owner = this,
+            HostsProvider = () => _hosts.ToList(),
+            OnConnect = h => { _connMgrWin?.Close(); ConnectToHost(h); },
+            OnNew = () => { _connMgrWin?.Close(); NewHostFlow(); },
+            OnEdit = h => { _connMgrWin?.Close(); EditHostFlow(h); },
+            OnDelete = DeleteHostFlow,
+            OnCreateGroup = name =>
+            {
+                Log.Info($"新建分组 {name}", "hosts");
+                foreach (var h in _hosts.Where(h => string.IsNullOrWhiteSpace(h.Group) || h.Group == "默认")) h.Group = name;
+                PersistHosts();
+                RefreshHostViews();
+            },
+            OnRenameGroup = (oldName, newName) =>
+            {
+                Log.Info($"分组重命名 {oldName} → {newName}", "hosts");
+                foreach (var h in _hosts.Where(h => (string.IsNullOrWhiteSpace(h.Group) ? "默认" : h.Group) == oldName)) h.Group = newName;
+                PersistHosts();
+                RefreshHostViews();
+            },
+            OnDeleteGroup = name =>
+            {
+                Log.Info($"删除分组 {name}（成员移回默认）", "hosts");
+                foreach (var h in _hosts.Where(h => (string.IsNullOrWhiteSpace(h.Group) ? "默认" : h.Group) == name)) h.Group = "默认";
+                PersistHosts();
+                RefreshHostViews();
+            }
+        };
+        UpdateChildWindowsSize();
+        _connMgrWin.Show();
+    }
+
+
+    // =====================================================================
+    // 主机增删改（连接管理器 / 快速连接 共用）
+    // =====================================================================
+    private void NewHostFlow()
+    {
+        var dlg = new HostEditWindow(null) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            if (dlg.Password != null) CredentialStore.SetPassword(dlg.Entry.Id, dlg.Password);
+            _hosts.Add(dlg.Entry);
+            PersistHosts();
+            RefreshHostViews();
+        }
+        catch (Exception ex)
+        {
+            SetStatus("保存凭据失败: " + ex.Message);
+        }
+    }
+
+    private void EditHostFlow(HostEntry host)
+    {
+        var dlg = new HostEditWindow(host) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            if (dlg.Password != null) CredentialStore.SetPassword(host.Id, dlg.Password);
+            // S2：一次性回填全部可编辑字段（含 ConnectionType），避免手抄漏字段导致类型/代理修改无效。
+            Store.HostEntryFields.Apply(dlg.Entry, host);
+            PersistHosts();
+            RefreshHostViews();
+        }
+        catch (Exception ex)
+        {
+            SetStatus("保存凭据失败: " + ex.Message);
+        }
+    }
+
+    private void DeleteHostFlow(HostEntry host)
+    {
+        if (MessageBox.Show(this, $"删除主机「{host}」？", "NexShell", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            return;
+        try { CredentialStore.Remove(host.Id); }
+        catch (Exception ex) { SetStatus("清理凭据提示: " + ex.Message); }
+        _hosts.Remove(host);
+        PersistHosts();
+        RefreshHostViews();
+    }
+
+    private void PersistHosts()
+    {
+        try { HostStore.Save(_hosts.ToList()); }
+        catch (Exception ex) { SetStatus("保存失败: " + ex.Message); }
+    }
+
+    private void RefreshHostViews()
+    {
+        _connMgrWin?.Reload();
+        QuickConnectPanel.Reload();
+    }
+
+    // 密码解析：DPAPI 已存 → 直接用；有可用私钥可无密码直连；否则弹框输入(可选记住)。
+    // 对齐 ReconnectInPlaceAsync：key-only 不强制 PromptPassword。
+    private void ConnectToHost(HostEntry host)
+    {
+        // 本机终端：应用内 Local shell，不经 SSH/密码、不弹外部终端。
+        if (host.IsLocal) { _ = OpenLocalTerminalSession(host); return; }
+        // RDP 类型不走 SSH：直接拉起系统远程桌面 mstsc（对齐老仓库 app.js connectionType===200 分支）。
+        if (host.IsRdp) { LaunchRdp(host); return; }
+        var pass = CredentialStore.GetPassword(host.Id) ?? "";
+        RecentsStore.NoteRecent(host.Id);
+        QuickConnectPanel.Reload();
+        _ = OpenSessionTab(host, pass);
+    }
+
+    /// <summary>主机配置了 KeyPath 且文件真实存在（展开 ~ / 环境变量后）。</summary>
+    private static bool HasUsablePrivateKey(HostEntry host)
+    {
+        if (string.IsNullOrWhiteSpace(host.KeyPath)) return false;
+        try { return File.Exists(TerminalSession.ExpandKeyPath(host.KeyPath)); }
+        catch { return false; }
+    }
+
+    /// <summary>RDP 主机：拉起 Windows 系统远程桌面 mstsc。端口默认 3389（主机端口是 SSH 默认 22 时兜底）。
+    /// 对齐老仓库 win32 分支 `mstsc /v:host:port`。</summary>
+    private void LaunchRdp(HostEntry host)
+    {
+        RecentsStore.NoteRecent(host.Id);
+        QuickConnectPanel.Reload();
+        int port = (host.Port == 22 || host.Port == 0) ? 3389 : host.Port;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "mstsc",
+                Arguments = $"/v:{host.Host}:{port}",
+                UseShellExecute = true,
+            });
+            Log.Info($"拉起 RDP {host.Host}:{port}");
+            SetStatus($"已启动 RDP：{host.Host}:{port}");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("RDP 失败：" + ex.Message);
+            MessageBox.Show(this, "启动远程桌面失败：" + ex.Message, "NexShell",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private (string? password, bool remember) PromptPassword(HostEntry host)
+    {
+        var win = new Window
+        {
+
+            Background = (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["BrushBg"],
+            Foreground = (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["BrushText"],
+            Title = "连接 " + host.Display, Width = 340, SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = this,
+            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false
+        };
+        var sp = new StackPanel { Margin = new Thickness(14) };
+        sp.Children.Add(new TextBlock { Text = $"{host.Subtitle} 需要密码：", Margin = new Thickness(0, 0, 0, 8) });
+        var pb = new PasswordBox();
+        sp.Children.Add(pb);
+        var remember = new CheckBox { Content = "记住密码", Margin = new Thickness(0, 8, 0, 0) };
+        sp.Children.Add(remember);
+        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+        var ok = new Button { Content = "连接", Width = 72, Margin = new Thickness(0, 0, 8, 0), IsDefault = true };
+        var cancel = new Button { Content = "取消", Width = 72, IsCancel = true };
+        bool okClicked = false;
+        ok.Click += (_, _) => { okClicked = true; win.DialogResult = true; };
+        btnRow.Children.Add(ok); btnRow.Children.Add(cancel);
+        sp.Children.Add(btnRow);
+        win.Content = sp;
+        pb.Focus();
+        var result = win.ShowDialog();
+        return (result == true && okClicked) ? (pb.Password, remember.IsChecked == true) : (null, false);
+    }
+
+    // =====================================================================
+    // 会话 tab（新开/关闭/切换）
+    // =====================================================================
+    /// <summary>快速连接 logo：软件内新开本机终端标签（cmd/powershell 重定向到 xterm）。
+    /// 右键菜单与 SSH 会话相同（InitAsync 已挂 WebView2 复制/粘贴/清屏/背景）。</summary>
+    private async Task OpenLocalTerminalSession(HostEntry? host = null)
+    {
+        var h = host ?? HostEntry.LocalTerminal();
+        Log.Info("打开本机终端", "session");
+        var session = new TerminalSession(h.Display, _htmlPath) { SourceHost = h };
+        session.StatusChanged += OnSessionStatusChanged;
+        session.ConnectedChanged += OnSessionConnectedChanged;
+
+        var item = new TabItem { Tag = session, Content = session.View };
+        BuildTabHeader(item, session);
+        Sessions.Items.Add(item);
+        Sessions.SelectedItem = item;
+        _showingQuickConnect = false;
+        UpdateWorkCenterVisibility();
+        ConnectAnim.Begin("本机终端");
+
+        try
+        {
+            await session.InitAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"本机终端初始化失败: {ex.Message}", "session");
+            ConnectAnim.Fail("终端初始化失败");
+            SetStatus("终端初始化失败: " + ex.Message);
+            MessageBox.Show(this,
+                "终端无法启动：\n" + ex.Message,
+                "NexShell", MessageBoxButton.OK, MessageBoxImage.Warning);
+            CloseTab(item);
+            return;
+        }
+
+        try
+        {
+            session.ApplyTermScheme(Terminal.TermSchemeStore.Current);
+            await session.ConnectLocalAsync();
+            // 本机无远端 SFTP；仍同步 dock 以便本地文件侧可用
+            SyncDockSession();
+            Monitor.SetConnected(true, "local");
+            ConnectAnim.Succeed();
+            RefreshConnState();
+        }
+        catch (NexShell.Terminal.ConnectionSupersededException) { /* 会话已在启动期间关闭：不报失败、不复活标签 */ }
+        catch (Exception ex)
+        {
+            Log.Error($"本机 shell 启动失败: {ex.Message}", "session");
+            ConnectAnim.Fail("启动失败");
+            SetStatus("本机终端启动失败: " + ex.Message);
+        }
+    }
+
+    private async Task OpenSessionTab(HostEntry host, string pass)
+    {
+        if (host.IsLocal) { await OpenLocalTerminalSession(host); return; }
+        Log.Info($"打开会话 {host.Username}@{host.Host}:{host.Port}", "session");
+        var session = new TerminalSession(host.Display, _htmlPath) { SourceHost = host };
+        session.StatusChanged += OnSessionStatusChanged;
+        // P1：活动会话掉线 → 清 SFTP + 关系统信息（与关标签/手动断开同路径）
+        session.ConnectedChanged += OnSessionConnectedChanged;
+
+        var item = new TabItem { Tag = session, Content = session.View };
+        BuildTabHeader(item, session);
+
+        Sessions.Items.Add(item);
+        Sessions.SelectedItem = item;
+        UpdateWorkCenterVisibility();
+
+        ConnectAnim.Begin($"{host.Username}@{host.Host}:{host.Port}");   // 连接动画（终端里不写"连接中"）
+
+        // ---- 终端初始化与 SSH 分 catch：Init 失败绝不当成认证失败、不删密码、不成功动画 ----
+        try
+        {
+            await session.InitAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"终端初始化失败 {host.Username}@{host.Host}: {ex.Message}", "session");
+            ConnectAnim.Fail("终端初始化失败");
+            SetStatus("终端初始化失败: " + ex.Message);
+            MessageBox.Show(this,
+                "终端无法启动：\n" + ex.Message + "\n\n不会尝试 SSH 连接，已保存的密码也未改动。",
+                "NexShell", MessageBoxButton.OK, MessageBoxImage.Warning);
+            CloseTab(item);
+            return;
+        }
+
+        try
+        {
+            await _sessionLifecycleGate.WaitAsync();
+            try
+            {
+                session.ApplyTermScheme(Terminal.TermSchemeStore.Current);
+                var proxy = ProxyStore.Find(host.ProxyId);
+                await ConnectWithTransientRetryAsync(session, host, pass, proxy);
+            }
+            finally
+            {
+                _sessionLifecycleGate.Release();
+            }
+            SyncDockSession();
+            Monitor.SetConnected(true, host.Host);
+            ConnectAnim.Succeed();
+            _ = DetectRemoteOsAsync(session, host);   // 首次连上 → 认出发行版，主机图标换成对应系统标志
+        }
+        catch (NexShell.Terminal.ConnectionSupersededException) { /* 会话已在连接期间关闭：静默收尾 */ }
+        catch (Exception ex)
+        {
+            Log.Error($"会话打开失败 {host.Username}@{host.Host}: {ex.Message}", "session");
+            if (TryGetHostKeyFailure(ex, out var hostKeyEx))
+            {
+                ConnectAnim.Fail("主机指纹校验失败", autoHide: false);
+                SetStatus($"主机指纹校验失败: {hostKeyEx.VerificationResult.CanonicalHost}");
+                MessageBox.Show(this, hostKeyEx.Message, "NexShell — 主机安全警告", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+            var authFail = IsAuthFailure(ex);
+            // 用户反馈：Win11 目标机默认防火墙拦截 22 入站 → 报"积极拒绝/超时"，
+            // 用户误以为是密钥/证书问题。Socket 层失败时给出放行指引。
+            var fw = !authFail && IsFirewallLikely(ex);
+            // 任何连接失败都保留 DPAPI 密码；认证失败只提示/重试，删除仅由用户删除主机时触发。
+            ConnectAnim.Fail(authFail ? "认证失败" : fw ? $"连接失败（疑似防火墙拦截）\n{ex.Message}" : $"连接失败\n{ex.Message}", autoHide: authFail);
+            SetStatus((authFail ? "认证失败: " : "连接失败: ") + ex.Message
+                + (fw ? "（若目标是 Windows 主机，可能被防火墙拦截：管理员 PowerShell 执行 New-NetFirewallRule -Name sshd -DisplayName 'OpenSSH Server' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22）" : ""));
+            if (fw)
+                Log.Info($"防火墙提示：{host.Host}:{host.Port} Socket 层失败，若为 Windows 主机请放行 22 端口入站", "session");
+            // 认证失败且非私钥路径：当场重弹密码框（对齐 mac promptRetryPassword）。
+            // 私钥登录失败不弹密码框——那是 key 的问题。
+            if (authFail && string.IsNullOrEmpty(host.KeyPath)) PromptRetryPassword(host, item);
+        }
+    }
+
+    private static bool TryGetHostKeyFailure(
+        Exception ex,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out KnownHosts.HostKeyVerificationException? failure)
+    {
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            if (e is KnownHosts.HostKeyVerificationException hke)
+            {
+                failure = hke;
+                return true;
+            }
+        }
+        failure = null;
+        return false;
+    }
+
+    /// <summary>连接失败疑似防火墙拦截：Socket 层拒绝/超时/不可达（区别于认证失败）。
+    /// 覆盖 SSH.NET 与系统 OpenSSH 两条路径的异常形态。</summary>
+    private static bool IsFirewallLikely(Exception ex)
+    {
+        if (TryGetHostKeyFailure(ex, out _)) return false;
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            if (e is System.Net.Sockets.SocketException se)
+            {
+                var code = se.SocketErrorCode;
+                if (code is System.Net.Sockets.SocketError.ConnectionRefused
+                    or System.Net.Sockets.SocketError.TimedOut
+                    or System.Net.Sockets.SocketError.HostUnreachable
+                    or System.Net.Sockets.SocketError.NetworkUnreachable
+                    or System.Net.Sockets.SocketError.AccessDenied)
+                    return true;
+            }
+            var msg = e.Message ?? "";
+            if (msg.Contains("refused", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("timed out", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("unreachable", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("无法访问", StringComparison.Ordinal)
+                || msg.Contains("超时", StringComparison.Ordinal)
+                || msg.Contains("积极拒绝", StringComparison.Ordinal)
+                || msg.Contains("拒绝连接", StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>区分 SSH 认证失败 vs 网络/超时/其它。只用于提示和重试，不再删除已存密码。</summary>
+    private static bool IsAuthFailure(Exception ex)
+    {
+        if (TryGetHostKeyFailure(ex, out _)) return false;
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            if (e is SshAuthenticationException) return true;
+            var name = e.GetType().FullName ?? e.GetType().Name;
+            if (name.Contains("SshAuthentication", StringComparison.OrdinalIgnoreCase)) return true;
+            var msg = e.Message ?? "";
+            if (msg.Contains("认证失败", StringComparison.Ordinal) || msg.Contains("认证被拒", StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 首次连接成功后识别远端系统，写回 host.OsId —— 主机卡片图标随之变成该系统的标志
+    /// （对齐 mac detectRemoteOS：连过一次就认得这台机器是什么系统，不用用户手填）。
+    /// 已经有 OsId 的主机不覆盖：用户可能在表单里手动指定过。
+    /// </summary>
+    private async Task DetectRemoteOsAsync(TerminalSession session, HostEntry host)
+    {
+        if (host.IsLocal) return;
+        if (!string.IsNullOrWhiteSpace(host.OsId)) return;
+        try
+        {
+            // /etc/os-release 的 ID 最准（ubuntu/debian/centos/alpine/openwrt…），退回 uname。
+            // Windows OpenSSH 默认 shell 可能是 cmd/powershell：POSIX 探测失败后再探。
+            var raw = await session.ExecAsync(
+                ". /etc/os-release 2>/dev/null && printf '%s\\n' \"$ID\" || uname -s 2>/dev/null || true");
+            var id = (raw ?? "").Trim().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim().TrimEnd('\r').ToLowerInvariant())
+                .LastOrDefault(s => s.Length > 0) ?? "";
+            if (id.Length == 0 || id.Contains(' ') || id.Length > 32
+                || id.Contains("not recognized") || id.Contains("不是内部") || id.Contains("command not found"))
+            {
+                // Windows 回落：PowerShell / cmd
+                var winProbe = await session.ExecAsync(
+                    "powershell -NoProfile -Command \"if ($env:OS -eq 'Windows_NT') { 'windows' }\" 2>nul & cmd /c \"if defined OS if %OS%==Windows_NT echo windows\"");
+                var wp = (winProbe ?? "").Trim().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(s => s.Trim().TrimEnd('\r').ToLowerInvariant())
+                    .FirstOrDefault(s => s is "windows" or "windows_nt") ?? "";
+                if (wp.Length > 0) id = "windows";
+                else return;
+            }
+            if (id is "windows_nt" or "win32" or "win64") id = "windows";
+            if (id.Length == 0 || id.Length > 32 || id.Contains(' ')) return;
+
+            var entry = _hosts.FirstOrDefault(h => h.Id == host.Id);
+            if (entry == null || !string.IsNullOrWhiteSpace(entry.OsId)) return;
+            entry.OsId = id;
+            host.OsId = id;
+            PersistHosts();
+            Log.Info($"识别远端系统 {host.Username}@{host.Host} → {id}", "session");
+            RefreshHostViews();
+        }
+        catch (Exception ex) { Log.Warn($"识别远端系统失败 {host.Host}: {ex.Message}", "session"); }
+    }
+
+    private bool _retryPrompting;   // 防止连续失败叠出多个密码框
+
+    private static bool IsTransientSshSetupFailure(Exception ex)
+    {
+        if (TryGetHostKeyFailure(ex, out _)) return false;
+        for (Exception? e = ex; e != null; e = e.InnerException)
+        {
+            if (e is System.Net.Sockets.SocketException socket &&
+                socket.SocketErrorCode is System.Net.Sockets.SocketError.ConnectionAborted or System.Net.Sockets.SocketError.ConnectionReset)
+                return true;
+            var message = e.Message ?? "";
+            if (message.Contains("identification string", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("closed before any data", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("forcibly closed", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("终止了一个已建立", StringComparison.Ordinal)
+                || message.Contains("强迫关闭", StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private async Task ConnectWithTransientRetryAsync(TerminalSession session, HostEntry host, string password, ProxyConfig? proxy)
+    {
+        var delays = new[] { 250, 750 };
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await session.ConnectAsync(host.Host, host.Port, host.Username, password, host.KeyPath, proxy);
+                return;
+            }
+            catch (Exception ex) when (attempt < delays.Length && IsTransientSshSetupFailure(ex))
+            {
+                var delay = delays[attempt];
+                Log.Warn($"SSH 建连瞬态失败，{delay}ms 后重试（{attempt + 1}/{delays.Length + 1}）{host.Username}@{host.Host}: {ex.Message}", "ssh");
+                SetStatus($"连接短暂中断，正在重试（{attempt + 2}/{delays.Length + 1}）…");
+                await Task.Delay(delay);
+            }
+        }
+    }
+
+    /// <summary>认证失败后重新要密码并在**当前标签**上重连（勾选记住则写回 DPAPI 凭据库）。</summary>
+    private void PromptRetryPassword(HostEntry host, TabItem item)
+    {
+        if (_retryPrompting) return;
+        _retryPrompting = true;
+        // 延后一拍：此刻还在 ConnectAsync 的异常处理里，直接弹模态框会和正在收尾的会话打架。
+        _ = Dispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                var (entered, remember) = PromptPassword(host);
+                if (string.IsNullOrEmpty(entered)) return;
+                if (remember) CredentialStore.SetPassword(host.Id, entered);
+                if (item.Tag is TerminalSession s)
+                {
+                    await _sessionLifecycleGate.WaitAsync();
+                    try
+                    {
+                        if (IsActiveSession(s)) await Sftp.CleanupAsync();
+                        DisconnectForLifecycle(s);
+                        var proxy = ProxyStore.Find(host.ProxyId);
+                        await ConnectWithTransientRetryAsync(s, host, entered, proxy);
+                    }
+                    finally
+                    {
+                        _sessionLifecycleGate.Release();
+                    }
+                    LeaveQuickConnect(); // 重试成功：先收 QC 再亮 HWND
+                    SyncDockSession();
+                    Monitor.SetConnected(true, host.Host);
+                    RefreshConnState();
+                }
+            }
+            catch (Exception ex2)
+            {
+                Log.Error($"重试连接仍失败 {host.Username}@{host.Host}: {ex2.Message}", "session");
+                SetStatus("连接失败: " + ex2.Message);
+            }
+            finally { _retryPrompting = false; }
+        }, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    private void BuildTabHeader(TabItem item, TerminalSession session)
+    {
+        // 标签只显示用户设的名字（TabTitle）；远端 OSC 标题（root@host:~）只进 ToolTip。
+        // 对齐 mac TermSession.tabTitle —— 禁止再订阅 TitleChanged 把系统提示符盖到标签上。
+        var titleBlock = new TextBlock
+        {
+            Text = session.TabTitle, VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 150, TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = session.Title,
+        };
+        var closeBtn = new Button
+        {
+            Content = "×", Width = 24, Height = 24, Padding = new Thickness(0), FontSize = 14,
+            Margin = new Thickness(6, 0, 0, 0), Focusable = false, ToolTip = "关闭标签",
+            Style = (Style)Application.Current.Resources["IconButton"]
+        };
+        closeBtn.Click += (_, _) => CloseTab(item);
+
+        var header = new StackPanel { Orientation = Orientation.Horizontal };
+        header.Children.Add(titleBlock); header.Children.Add(closeBtn);
+        item.Header = header;
+        item.ContextMenu = BuildTabContextMenu(item);
+
+        // OSC 标题变化 → 只刷新 tooltip，标签文字保持用户命名
+        session.TitleChanged += OnSessionTitleChanged;
+
+        // 点击 tab（哪怕是已选中的同一个）都要把强制显示的快速连接落地页收起——
+        // WPF 的 SelectionChanged 只在选中项真正变化时触发，重选同一 tab 不会触发，
+        // 而 mac 版每个 tab 按钮点击都直接调用 selectSession，行为不同，这里补上。
+        // LeaveQuickConnect：先 Collapsed QC 再亮 WebView2 HWND，避免空气空间穿层。
+        item.PreviewMouseLeftButtonDown += (_, _) => { if (_showingQuickConnect) LeaveQuickConnect(); };
+    }
+
+    /// <summary>标签右键菜单：切换到此标签 / 重新连接 / 再开一个同主机会话 / 关闭 / 关闭其他
+    /// （对齐 mac App/AppDelegate+Sessions.swift 的 tabMenu(for:)）。</summary>
+    private ContextMenu BuildTabContextMenu(TabItem item)
+    {
+        var menu = new ContextMenu();
+        menu.Items.Add(Item("切换到此标签", () => Sessions.SelectedItem = item));
+        menu.Items.Add(Item("重新连接", () => TabMenuReconnect(item)));
+        menu.Items.Add(Item("再开一个同主机会话", () => TabMenuDuplicate(item)));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("关闭", () => CloseTab(item)));
+        menu.Items.Add(Item("关闭其他", () => TabMenuCloseOthers(item)));
+        return menu;
+    }
+
+    private void TabMenuReconnect(TabItem item) => _ = ReconnectInPlaceAsync(item);
+
+    /// <summary>
+    /// 原地重连：**复用同一个标签和同一个终端视图**，不新开 tab。
+    /// 旧实现是 CloseTab + OpenSessionTab —— 每次「断开→重连」都会多出一个标签页，
+    /// 而且历史输出跟着旧标签一起没了。TerminalSession.ConnectAsync 本身就会先 Disconnect，
+    /// 所以直接在原会话上重连即可（与 mac reconnectCurrent 同一套语义）。
+    /// </summary>
+    private async Task ReconnectInPlaceAsync(TabItem item)
+    {
+        if (item.Tag is not TerminalSession session || session.SourceHost is not { } host) return;
+        if (Interlocked.Exchange(ref _reconnectQueued, 1) != 0)
+        {
+            Log.Info($"忽略重复重连请求 {host.Username}@{host.Host}", "ssh");
+            return;
+        }
+        await _sessionLifecycleGate.WaitAsync();
+        try
+        {
+            if (!Sessions.Items.Contains(item)) return;
+            Sessions.SelectedItem = item;
+            if (IsActiveSession(session)) await Sftp.CleanupAsync();
+
+            // 本机终端：原地重启本地 shell，不弹密码。
+            if (host.IsLocal)
+            {
+                try
+                {
+                    DisconnectForLifecycle(session);
+                    ConnectAnim.Begin("本机终端");
+                    await session.ConnectLocalAsync();
+                    LeaveQuickConnect(); // 本机重连成功：先收 QC 再亮 HWND
+                    SyncDockSession();
+                    Monitor.SetConnected(true, "local");
+                    ConnectAnim.Succeed();
+                    RefreshConnState();
+                }
+                catch (NexShell.Terminal.ConnectionSupersededException) { /* 会话已在重连期间关闭 */ }
+                catch (Exception ex)
+                {
+                    Log.Error($"本机终端重连失败: {ex.Message}", "session");
+                    ConnectAnim.Fail("重连失败");
+                    SetStatus("重连失败: " + ex.Message);
+                    RefreshConnState();
+                }
+                return;
+            }
+
+            var pass = session.Password ?? CredentialStore.GetPassword(host.Id) ?? "";
+
+            try
+            {
+                DisconnectForLifecycle(session);
+                ConnectAnim.Begin($"{host.Username}@{host.Host}:{host.Port}");
+                var proxy = ProxyStore.Find(host.ProxyId);
+                await ConnectWithTransientRetryAsync(session, host, pass ?? "", proxy);
+                LeaveQuickConnect(); // SSH 重连成功：先收 QC 再亮 HWND
+                SyncDockSession();
+                Monitor.SetConnected(true, host.Host);
+                ConnectAnim.Succeed();
+                RefreshConnState();
+            }
+            catch (NexShell.Terminal.ConnectionSupersededException) { /* 会话已在重连期间关闭 */ }
+            catch (Exception ex)
+            {
+                Log.Error($"重连失败 {host.Username}@{host.Host}: {ex.Message}", "session");
+                ConnectAnim.Fail("重连失败");
+                SetStatus("重连失败: " + ex.Message);
+                RefreshConnState();
+            }
+        }
+        finally
+        {
+            _sessionLifecycleGate.Release();
+            Volatile.Write(ref _reconnectQueued, 0);
+        }
+    }
+
+    /// <summary>同主机多开（对齐 mac tabMenuDuplicate / 老仓库 forceNew）。</summary>
+    private void TabMenuDuplicate(TabItem item)
+    {
+        if (item.Tag is not TerminalSession session || session.SourceHost is not { } host) return;
+        var pass = session.Password;
+        if (!string.IsNullOrEmpty(pass)) _ = OpenSessionTab(host, pass); else ConnectToHost(host);
+    }
+
+    private void TabMenuCloseOthers(TabItem keep)
+    {
+        var others = Sessions.Items.Cast<object>().Where(o => !ReferenceEquals(o, keep)).Cast<TabItem>().ToList();
+        foreach (var item in others) CloseTab(item);
+    }
+
+    private void CloseTab(TabItem item) => _ = CloseTabAsync(item);
+
+    private async Task CloseTabAsync(TabItem item)
+    {
+        var wasActive = ReferenceEquals(Sessions.SelectedItem, item);
+        await _sessionLifecycleGate.WaitAsync();
+        try
+        {
+            if (item.Tag is TerminalSession session)
+            {
+                if (wasActive) await Sftp.CleanupAsync();
+                session.StatusChanged -= OnSessionStatusChanged;
+                session.ConnectedChanged -= OnSessionConnectedChanged;
+                session.TitleChanged -= OnSessionTitleChanged;
+                try { DisconnectForLifecycle(session); session.Dispose(); } catch { }
+            }
+            Sessions.Items.Remove(item);
+            // P1：关标签就清侧栏；空会话或关掉的是当前活动标签都要
+            if (Sessions.Items.Count == 0 || wasActive) ClearSessionSidePanels(releaseSftp: false);
+            UpdateWorkCenterVisibility();
+            SyncDockSession();
+        }
+        finally { _sessionLifecycleGate.Release(); }
+    }
+
+    /// <summary>刷新「连接状态」相关 UI：状态栏文案 + 侧栏红绿灯/断开·连接按钮。
+    /// 连接、断开、重连、重试后都要调，否则侧栏那颗灯和按钮会停在旧状态。</summary>
+    private void RefreshConnState()
+    {
+        var on = ActiveSession is { Connected: true };
+        SetStatus(on ? "已连接" : "未连接");
+        Monitor.SetConnected(on, ActiveSession?.SourceHost?.Host ?? "");
+    }
+
+    private void OnTabSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ReferenceEquals(e.Source, Sessions)) return;
+        // 旧 Tab WebView2 → 藏；新 Tab → 亮。只操作两个，不遍历全部。
+        if (e.RemovedItems.Count > 0 && e.RemovedItems[0] is TabItem { Tag: TerminalSession oldS })
+            oldS.View.Visibility = Visibility.Collapsed;
+        if (e.AddedItems.Count > 0 && e.AddedItems[0] is TabItem { Tag: TerminalSession newS })
+            newS.View.Visibility = Visibility.Visible;
+        // GitHub #1：旧 PlayRippleTransition 对 MainArea 做 RenderTargetBitmap。
+        // WebView2 是 HwndHost，RTB 拍不到 HWND → 全黑遮罩 0.6–0.85s 闪黑/抖动。
+        // 终端会话一律 WebView2，切 tab 禁止再走 RTB 涟漪（TransitionImage 保留给非 HWND 场景）。
+        if (_showingQuickConnect) LeaveQuickConnect();
+        Monitor.ResetMetrics(preserveNetworkSelection: true);   // S3/W4a：切签只清基线，不丢已选网卡
+        RefreshConnState();
+        SyncDockSession();
+        KickPollMonitorDebounced();
+    }
+
+    private void SyncDockSession()
+    {
+        Sftp.SetSession(ActiveSession);
+        // 命令板不持有会话引用：目标解析走 SessionsProvider/OnSendTo，这里只需要在会话集合变化时
+        // 刷新一次目标下拉（新开的已连接会话要能立刻在下拉里选到）。
+        Cmds.ReloadTargets();
+        if (!_filesTabActive) return;
+        Sftp.ConnectIfNeeded();
+    }
+
+    private TerminalSession? ActiveSession => (Sessions.SelectedItem as TabItem)?.Tag as TerminalSession;
+    private bool IsActiveSession(TerminalSession s) => ReferenceEquals(ActiveSession, s);
+
+    private void OnSessionStatusChanged(TerminalSession s, string msg) { if (IsActiveSession(s)) SetStatus(msg); }
+    private void OnSessionConnectedChanged(TerminalSession s, bool on)
+    {
+        if (!on && IsActiveSession(s))
+        {
+            if (ReferenceEquals(s, _lifecycleDisconnectingSession)) return;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (s.Connected) return; // 原地重连已完成时，忽略旧断连事件，不能清掉新 SFTP。
+                ClearSessionSidePanels();
+                RefreshConnState();
+            }));
+        }
+    }
+    private void OnSessionTitleChanged(TerminalSession s)
+    {
+        // Find the TabItem for this session and update its title/tooltip
+        foreach (var tab in Sessions.Items)
+        {
+            if (tab is TabItem { Tag: TerminalSession cur } && ReferenceEquals(cur, s))
+            {
+                if (tab is TabItem ti && ti.Header is StackPanel sp && sp.Children.Count > 0 && sp.Children[0] is TextBlock tb)
+                {
+                    tb.Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        tb.Text = s.TabTitle;
+                        tb.ToolTip = s.Title;
+                    }));
+                }
+                break;
+            }
+        }
+    }
+
+    private List<(string title, bool active)> BuildSessionTitles()
+    {
+        var list = new List<(string, bool)>();
+        for (int i = 0; i < Sessions.Items.Count; i++)
+            if (Sessions.Items[i] is TabItem { Tag: TerminalSession s })
+                list.Add((s.TabTitle, ReferenceEquals(s, ActiveSession)));
+        return list;
+    }
+
+    /// <summary>命令板目标下拉数据源：稳定会话 ID、标题与连接状态。</summary>
+    private List<Store.SessionTargetItem> BuildSessionConnStates()
+    {
+        var list = new List<Store.SessionTargetItem>();
+        foreach (var obj in Sessions.Items)
+            if (obj is TabItem { Tag: TerminalSession s })
+                list.Add(new Store.SessionTargetItem(s.SessionId, s.TabTitle, s.Connected));
+        return list;
+    }
+
+    /// <summary>命令板发送：按稳定 SessionId 解析 当前/所有已连接/指定会话，目标已断开则显式拦截。</summary>
+    private void SendToCommandTarget(string text, Store.SendTarget target)
+    {
+        if (target.Kind == Store.SendTargetKind.Unavailable)
+        {
+            SetStatus($"原目标会话（{target.DisplayTitle ?? "已断开"}）不可用，已取消发送");
+            System.Media.SystemSounds.Beep.Play();
+            return;
+        }
+
+        var sessions = new List<TerminalSession>();
+        var descriptors = new List<Store.SessionTargetItem>();
+        foreach (var obj in Sessions.Items)
+        {
+            if (obj is TabItem { Tag: TerminalSession s })
+            {
+                sessions.Add(s);
+                descriptors.Add(new Store.SessionTargetItem(s.SessionId, s.TabTitle, s.Connected));
+            }
+        }
+
+        var targetIds = Store.CommandTargetResolver.ResolveTargetSessionIds(
+            target,
+            descriptors,
+            ActiveSession?.SessionId);
+        if (targetIds.Count == 0 && target.Kind == Store.SendTargetKind.Session)
+        {
+            SetStatus($"指定目标会话（{target.DisplayTitle ?? target.SessionId}）已断开或关闭，已取消发送");
+            System.Media.SystemSounds.Beep.Play();
+            return;
+        }
+
+        foreach (var id in targetIds)
+        {
+            var session = sessions.FirstOrDefault(s => s.SessionId == id);
+            if (session is { Connected: true })
+                session.SendText(text);
+        }
+    }
+
+    // 终端可见性：只切换当前选中 Tab 的 WebView2 HWND 可见性，其余保持 Collapsed。
+    // WebView2 是 HWND 空气空间，仅叠 QC 仍会穿透，点不着落地页。
+    // 性能：不再遍历所有 Tab，避免 N 个 WebView2 Visibility 写触发布局重排。
+    private void SetSessionViewsVisible(bool vis)
+    {
+        var v = vis ? Visibility.Visible : Visibility.Collapsed;
+        if (SessionContent.Visibility == v) return;
+        SessionContent.Visibility = v;
+        // 仅改当前选中 Tab 关联的 WebView2；其余 Tab 的 view 自 StartLocalCheck/OpenSessionTab 起即为 Collapsed
+        if (Sessions.SelectedItem is TabItem { Tag: TerminalSession s })
+        {
+            if (s.View.Visibility != v) s.View.Visibility = v;
+        }
+    }
+
+    /// <summary>
+    /// 离开快速连接落地页的唯一出口。
+    /// 顺序硬约束：先清 flag → UpdateWorkCenterVisibility 内先 Collapsed QC 再亮 HWND。
+    /// 禁止在重连/重试/OnBack/SelectionChanged 里单独 SetSessionViewsVisible(true) 不收 QC
+    /// （否则 flag=false 但 QC 仍 Visible + WebView2 Visible → HWND 从落地页底下打穿）。
+    /// </summary>
+    private void LeaveQuickConnect()
+    {
+        _showingQuickConnect = false;
+        QuickConnectPanel.SetShowsBack(false);
+        UpdateWorkCenterVisibility();
+    }
+
+    // 背景一律走主题令牌：空态 BrushBg，有会话 BrushTerm。禁止 Transparent/White 硬编码，
+    // 否则深色下白屏、浅色下透黑边。
+    // 离 QC 分支顺序：先 Collapsed QC，再 SetSessionViewsVisible(true)——WPF 画在 HWND 下，
+    // 反序会有几帧终端黑底从落地页穿出。
+    private void UpdateWorkCenterVisibility()
+    {
+        bool empty = Sessions.Items.Count == 0;
+        if (_showingQuickConnect || empty)
+        {
+            QuickConnectPanel.Visibility = Visibility.Visible;
+            WorkCenter.SetResourceReference(BackgroundProperty, "BrushBg");
+            QuickConnectPanel.SetResourceReference(BackgroundProperty, "BrushBg");
+            if (empty)
+            {
+                _showingQuickConnect = false;
+                QuickConnectPanel.Reload();
+            }
+            // QC 模式有会话时：必须藏 SessionContent/WebView2，否则空气空间挡点击
+            SetSessionViewsVisible(false);
+        }
+        else
+        {
+            // 先收 QC，再亮 HWND（顺序不可反）
+            QuickConnectPanel.SetShowsBack(false);
+            QuickConnectPanel.Visibility = Visibility.Collapsed;
+            WorkCenter.SetResourceReference(BackgroundProperty, "BrushTerm");
+            SetSessionViewsVisible(true);
+        }
+    }
+
+    // =====================================================================
+    // 顶栏动作
+    // =====================================================================
+    private void CollapseSidebar_Click(object sender, RoutedEventArgs e) => SetSidebarCollapsed(!_sideCollapsed);
+    private void SidebarRail_Click(object sender, MouseButtonEventArgs e) => SetSidebarCollapsed(false);
+
+    private void SetSidebarCollapsed(bool collapsed)
+    {
+        Log.Info(collapsed ? "折叠侧栏" : "展开侧栏", "ui");
+        _sideCollapsed = collapsed;
+        SidebarColumn.Width = new GridLength(collapsed ? 26 : _sidebarWidth);
+        Monitor.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        SidebarRail.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
+        if (!collapsed) KickPollMonitorDebounced();
+    }
+
+    private void SideSplitter_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (!_sideCollapsed)
+        {
+            _sidebarWidth = SidebarColumn.Width.Value;
+            var prefs = UiStore.Load();
+            prefs.SidebarWidth = _sidebarWidth;
+            UiStore.Save(prefs);
+        }
+    }
+
+    private void OpenConnMgr_Click(object sender, RoutedEventArgs e) => ShowConnectionManager();
+    private void NewHost_Click(object sender, RoutedEventArgs e) => NewHostFlow();
+
+    // ＋快速连接：始终显示落地页（覆盖当前终端），保留用户当前的侧栏与底栏展开状态。
+    private void QuickConnect_Click(object sender, RoutedEventArgs e)
+    {
+        // 连接中/失败淡出未完时 ConnectAnim Z=20 会盖死落地页 → 先强制收
+        try { ConnectAnim.HideNow(); } catch { /* ignore */ }
+        _showingQuickConnect = true;
+        QuickConnectPanel.Visibility = Visible;
+        QuickConnectPanel.SetResourceReference(BackgroundProperty, "BrushBg");
+        WorkCenter.SetResourceReference(BackgroundProperty, "BrushBg");
+        // 有会话才出返回箭头
+        QuickConnectPanel.SetShowsBack(Sessions.Items.Count > 0);
+        QuickConnectPanel.Reload();
+        // 必须藏 WebView2 HWND，否则空气空间挡落地页点击
+        SetSessionViewsVisible(false);
+    }
+
+    private void ToggleTheme_Click(object sender, RoutedEventArgs e)
+    {
+        Log.Info("切换主题 → " + (ThemeManager.IsDark ? "浅色" : "深色"), "ui");
+        ThemeManager.Toggle();
+        AfterThemeChanged();
+    }
+
+    /// <summary>主题切换后的统一收尾：DWM 边框深浅、按钮图标、落地页/卡片重绘。
+    /// 设置对话框与顶栏按钮共用，避免一边换色一边边框/滚动条残留旧主题。</summary>
+    private void AfterThemeChanged()
+    {
+        WindowInterop.ApplyBackdrop(this, ThemeManager.IsDark);
+        ThemeBtn.Content = ThemeManager.IsDark ? "\uE708" : "\uE706";  // Segoe MDL2: 月/日
+        // 动态内容（卡片/表格行）里有代码赋值的 brush，需要主动重建。
+        RefreshHostViews();
+        // 工作区背景跟令牌走，防止切主题后 QC 残留本地 brush。
+        if (QuickConnectPanel.Visibility == Visibility.Visible)
+        {
+            WorkCenter.SetResourceReference(BackgroundProperty, "BrushBg");
+            QuickConnectPanel.SetResourceReference(BackgroundProperty, "BrushBg");
+        }
+        else if (Sessions.Items.Count > 0)
+        {
+            WorkCenter.SetResourceReference(BackgroundProperty, "BrushTerm");
+        }
+        // 已开会话：异步通知主题变化（避免同步 COM 调用阻塞 UI 线程）
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            foreach (var obj in Sessions.Items)
+            {
+                if (obj is TabItem { Tag: TerminalSession s })
+                {
+                    try
+                    {
+                        if (s.View.CoreWebView2 != null)
+                        {
+                            s.View.CoreWebView2.Profile.PreferredColorScheme = ThemeManager.IsDark
+                                ? Microsoft.Web.WebView2.Core.CoreWebView2PreferredColorScheme.Dark
+                                : Microsoft.Web.WebView2.Core.CoreWebView2PreferredColorScheme.Light;
+                        }
+                    }
+                    catch { }
+                    try { _ = s.View.CoreWebView2?.ExecuteScriptAsync("try{window.pixFit&&window.pixFit()}catch(e){}"); }
+                    catch { }
+                }
+            }
+        }));
+    }
+
+    /// <summary>顶栏宫格：点一下呼出、再点收起。
+    /// 工具面板在**独立 Owner 窗口**里画（同 ToolResultWindow），绝不藏 WebView2。</summary>
+    private void OpenTools_Click(object sender, RoutedEventArgs e)
+    {
+        if (ToolsFlyout.IsOpen)
+        {
+            ToolsFlyout.HideFlyout();
+            return;
+        }
+        Log.Info("打开工具浮窗（独立窗口，不藏终端）", "ui");
+        ToolsFlyout.SetDownloadPath(_downloadDir);
+        ToolsFlyout.Show();
+    }
+
+    private void CloseToolsFlyout()
+    {
+        if (ToolsFlyout.IsOpen)
+            ToolsFlyout.HideFlyout();
+    }
+
+    private void MainWindow_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!ToolsFlyout.IsOpen) return;
+        // 点主窗非工具按钮区域时收起；工具是独立 Owner 窗，点它不会走到这里。
+        CloseToolsFlyout();
+        var hit = VisualTreeHelper.HitTest(this, e.GetPosition(this));
+        if (hit?.VisualHit == null) return;
+        for (DependencyObject? obj = hit.VisualHit; obj != null; obj = VisualTreeHelper.GetParent(obj))
+        {
+            if (obj == ToolsBtn)
+            {
+                e.Handled = true; // 避免同一次点击又被 OpenTools 打开
+                break;
+            }
+        }
+    }
+
+    private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        // Esc：优先关工具浮窗；命令框聚焦时清空并回终端（对齐 mac cancelOperation）
+        if (e.Key == Key.Escape)
+        {
+            if (ToolsFlyout.IsOpen)
+            {
+                CloseToolsFlyout();
+                e.Handled = true;
+                return;
+            }
+            if (CmdInput.IsKeyboardFocusWithin)
+            {
+                CmdInput.Text = "";
+                ActiveSession?.FocusTerminal();
+                e.Handled = true;
+                return;
+            }
+        }
+
+        // Ctrl+A/X/C/V：输入框聚焦时走标准文本编辑，绝不能被终端/菜单劫持
+        // （对齐 mac termCut/termCopy/termPaste/termSelectAll + textEditingFocused）
+        var mods = Keyboard.Modifiers;
+        if ((mods & ModifierKeys.Control) == ModifierKeys.Control
+            && (mods & (ModifierKeys.Alt | ModifierKeys.Windows)) == 0)
+        {
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (key is Key.A or Key.X or Key.C or Key.V)
+            {
+                if (TryHandleTextEditShortcut(key))
+                {
+                    e.Handled = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// <summary>当前是否正在编辑文本：任意 TextBox / RichTextBox / 命令板 Editor（含弹窗）。</summary>
+    private bool TextEditingFocused()
+    {
+        var focused = Keyboard.FocusedElement as DependencyObject
+                      ?? FocusManager.GetFocusedElement(this) as DependencyObject;
+        for (DependencyObject? obj = focused; obj != null; obj = VisualTreeHelper.GetParent(obj))
+        {
+            // 不用 TextBoxBase 类型名（部分 WPF 目标下 CS0246）；显式认 TextBox / RichTextBox
+            if (obj is TextBox or System.Windows.Controls.RichTextBox) return true;
+        }
+        // 命令框 / 命令板显式兜底
+        if (CmdInput.IsKeyboardFocusWithin) return true;
+        if (Cmds.Visibility == Visibility.Visible
+            && (Cmds.IsKeyboardFocusWithin || Cmds.Editor.IsKeyboardFocusWithin || Cmds.Editor.IsFocused))
+            return true;
+        return false;
+    }
+
+    /// <summary>Ctrl+A/X/C/V 在输入框聚焦时：走 TextBox 标准编辑；返回 true 表示已处理。
+    /// 终端聚焦时返回 false，留给 WebView2/xterm 自己处理（或右键菜单路径）。</summary>
+    private bool TryHandleTextEditShortcut(Key key)
+    {
+        if (!TextEditingFocused()) return false;
+        var focused = Keyboard.FocusedElement;
+
+        // 1) 标准 TextBox（含 CmdInput / 命令板 Editor / 各弹窗输入框）
+        if (focused is TextBox tb)
+        {
+            switch (key)
+            {
+                case Key.A:
+                    tb.SelectAll();
+                    return true;
+                case Key.X:
+                    try { tb.Cut(); } catch { /* 只读/剪贴板占用 */ }
+                    return true;
+                case Key.C:
+                    try { tb.Copy(); } catch { }
+                    return true;
+                case Key.V:
+                    // 底栏单行 CmdInput：粘贴时压平换行（对齐 mac pasteIntoCommandBoxIfFocused）
+                    if (ReferenceEquals(tb, CmdInput))
+                    {
+                        PasteIntoCommandBoxIfFocused();
+                        return true;
+                    }
+                    try { tb.Paste(); } catch { }
+                    return true;
+            }
+        }
+
+        // 2) RichTextBox（内置编辑器）
+        if (focused is System.Windows.Controls.RichTextBox rtb)
+        {
+            switch (key)
+            {
+                case Key.A:
+                    rtb.SelectAll();
+                    return true;
+                case Key.X:
+                    try { rtb.Cut(); } catch { }
+                    return true;
+                case Key.C:
+                    try { rtb.Copy(); } catch { }
+                    return true;
+                case Key.V:
+                    try { rtb.Paste(); } catch { }
+                    return true;
+            }
+        }
+
+        // 3) 焦点在子元素上但属于命令板 Editor / CmdInput 树：用已有路由
+        if (key == Key.C) { _ = TermCopy(); return true; }
+        if (key == Key.V) { TermPaste(); return true; }
+        if (key == Key.A)
+        {
+            if (CmdInput.IsKeyboardFocusWithin) { CmdInput.SelectAll(); return true; }
+            if (Cmds.Visibility == Visibility.Visible && Cmds.Editor.IsKeyboardFocusWithin)
+            { Cmds.Editor.SelectAll(); return true; }
+        }
+        if (key == Key.X)
+        {
+            if (CmdInput.IsKeyboardFocusWithin)
+            {
+                try
+                {
+                    if (!string.IsNullOrEmpty(CmdInput.SelectedText))
+                    {
+                        Clipboard.SetText(CmdInput.SelectedText);
+                        var start = CmdInput.SelectionStart;
+                        var len = CmdInput.SelectionLength;
+                        var t = CmdInput.Text ?? "";
+                        CmdInput.Text = t.Substring(0, start) + t.Substring(start + len);
+                        CmdInput.CaretIndex = start;
+                    }
+                }
+                catch { }
+                return true;
+            }
+            if (Cmds.Visibility == Visibility.Visible && Cmds.Editor.IsKeyboardFocusWithin)
+            {
+                try { Cmds.Editor.Cut(); } catch { }
+                return true;
+            }
+        }
+        return true; // 文本编辑聚焦但没匹配到控件：吞掉，别漏进终端
+    }
+
+    private void PickDownloadDir()
+    {
+        var dlg = new OpenFolderDialog { InitialDirectory = _downloadDir };
+        if (dlg.ShowDialog(this) == true)
+        {
+            _downloadDir = dlg.FolderName;
+            ToolsFlyout.SetDownloadPath(_downloadDir);
+        }
+    }
+
+    private void OpenProxyWindow()
+    {
+        var win = new UI.ProxyWindow { Owner = this };
+        win.ShowDialog();
+    }
+
+    // =====================================================================
+    // 侧栏折叠 / 坞折叠 / 文件·命令 切换
+    // =====================================================================
+    private bool _filesTabActive = true;
+
+    private void ToggleDock_Click(object sender, RoutedEventArgs e) => SetDockCollapsed(!_dockCollapsed);
+
+    private void SetDockCollapsed(bool collapsed)
+    {
+        Log.Info(collapsed ? "折叠底栏" : "展开底栏", "ui");
+        _dockCollapsed = collapsed;
+        DockRow.Height = collapsed ? new GridLength(0) : new GridLength(_dockHeight);
+        // 分隔条加高到 6px，Win10 更好点中（GitHub #2）
+        DockSplitterRow.Height = collapsed ? new GridLength(0) : new GridLength(6);
+        DockBorder.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        DockSplitter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        DockToggleBtn.Content = collapsed ? "▴" : "▾";
+        DockToggleBtn.ToolTip = collapsed ? "显示文件/命令" : "隐藏文件/命令";
+    }
+
+    /// <summary>
+    /// GitHub #2：底部文件夹/SFTP 坞可拖高。
+    /// GridSplitter PreviousAndNext 只会动相邻的 Auto 命令栏 + 坞，终端 * 行不参与 → 拖不动。
+    /// 对齐 mac dragDockHeight：分隔条上自管拖高，直接改 DockRow，松手持久化 BottomHeight。
+    /// </summary>
+    private void DockSplitter_PreviewMouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (_dockCollapsed) return;
+        _dockDragStartY = e.GetPosition(this).Y;
+        _dockDragStartH = DockRow.ActualHeight > 0 ? DockRow.ActualHeight : _dockHeight;
+        // Capture 失败不置 _dockDragging，避免粘住（GitHub #2 对抗审遗留）
+        if (!DockSplitter.CaptureMouse()) return;
+        _dockDragging = true;
+        SuppressTerminalFit = true; // 拖坞期间跳过 WebView2 pixFit 风暴
+        e.Handled = true;
+    }
+
+    private void DockSplitter_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_dockDragging) return;
+        // 鼠标上移 → 坞变高（对齐 mac translation.y）
+        var dy = _dockDragStartY - e.GetPosition(this).Y;
+        var h = _dockDragStartH + dy;
+        var max = Math.Max(240, ActualHeight - 220);
+        if (h < 200) h = 200;
+        if (h > max) h = max;
+        _dockHeight = h;
+        DockRow.Height = new GridLength(_dockHeight);
+        e.Handled = true;
+    }
+
+    private void DockSplitter_PreviewMouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (!_dockDragging) return;
+        _dockDragging = false;
+        SuppressTerminalFit = false;
+        try { DockSplitter.ReleaseMouseCapture(); } catch { /* ignore */ }
+        PersistDockHeight();
+        // 松手后一次性 fit，对齐最终高度
+        FitActiveTerminal();
+        e.Handled = true;
+    }
+
+    private void DockSplitter_LostMouseCapture(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_dockDragging) return;
+        _dockDragging = false;
+        SuppressTerminalFit = false;
+        PersistDockHeight();
+        FitActiveTerminal();
+    }
+
+    private void PersistDockHeight()
+    {
+        if (_dockCollapsed) return;
+        var h = DockRow.ActualHeight > 0 ? DockRow.ActualHeight : _dockHeight;
+        if (h < 200) h = 200;
+        var max = Math.Max(240, ActualHeight - 220);
+        if (h > max) h = max;
+        _dockHeight = h;
+        DockRow.Height = new GridLength(_dockHeight);
+        try
+        {
+            var prefs = UiStore.Load();
+            prefs.BottomHeight = _dockHeight;
+            UiStore.Save(prefs);
+        }
+        catch { /* ignore */ }
+        Log.Info($"底栏高度 → {(int)_dockHeight}", "ui");
+    }
+
+    private void ShowFiles_Click(object sender, RoutedEventArgs e) => SetFilesActive(true);
+    private void ShowCmds_Click(object sender, RoutedEventArgs e) => SetFilesActive(false);
+
+    private void SetFilesActive(bool files)
+    {
+        _filesTabActive = files;
+        FilesTabBtn.Tag = files ? "Primary" : null;
+        CmdsTabBtn.Tag = files ? null : "Primary";
+        Sftp.Visibility = files ? Visibility.Visible : Visibility.Collapsed;
+        Cmds.Visibility = files ? Visibility.Collapsed : Visibility.Visible;
+        FileOpsPanel.Visibility = files ? Visibility.Visible : Visibility.Collapsed;
+        if (files) Sftp.ConnectIfNeeded();
+    }
+
+    // =====================================================================
+    // 内置文本编辑器（SFTP 双击文件 → 打开；保存 → 写回远端，对齐 mac editorPanel 接线）
+    // =====================================================================
+    private void OpenEditor(Sftp.RemoteEditDocument doc)
+    {
+        Log.Info($"打开编辑器 {doc.RemotePath}（{doc.Text.Length} 字符，{doc.EncodingInfo.Name}）", "editor");
+        var win = new UI.EditorWindow { Owner = this };
+        win.Open(doc.RemotePath, doc.Text);
+        // 新签名：编辑器要求回报保存结果（null=成功），成功才清脏/才关闭；结果由编辑器自己在头部显示。
+        win.OnSave = (t, report, ct) => Store.AsyncTaskObserver.Observe(
+            Sftp.SaveRemoteFile(doc, t, err => report(err), ct),
+            "editor",
+            "保存远端文件",
+            err => report(err));
+        // 非模态：编辑远端文件时常要把编辑器挪开对照终端（对齐 mac 独立窗口的初衷）。
+        win.Show();
+    }
+
+    /// <summary>SFTP 右键"插入命令框"：把远端路径追加到命令输入框末尾，光标留在输入框。</summary>
+    private void InsertToCommandBox(string text)
+    {
+        CmdInput.Text = string.IsNullOrEmpty(CmdInput.Text) ? text : CmdInput.Text.TrimEnd() + " " + text;
+        CmdInput.Focus();
+        CmdInput.CaretIndex = CmdInput.Text.Length;
+    }
+
+    // =====================================================================
+    // 命令栏：↑↓ 历史 / Tab 远端路径补全 / ${参数} 弹框 / 发送后焦点保持 / cd↔SFTP 同步
+    // 对齐 mac Store/CommandBox.swift + App/AppDelegate+CommandBox.swift。
+    // =====================================================================
+    private readonly Store.CommandHistory _cmdHistory = new();
+    private readonly UI.ToolResultWindow _batchResultWindow = new();
+    private int _batchCommandBusy;
+    private const int BatchCommandConcurrency = 3;
+    private const int BatchOutputLimit = 12_000;
+
+    private void SendCommand_Click(object sender, RoutedEventArgs e) => SendCurrentCommand();
+
+    private void CmdInput_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case Key.Space when (Keyboard.Modifiers & ModifierKeys.Control) != 0:
+                ShowCommandSuggestions();
+                e.Handled = true;
+                break;
+            case Key.Up:
+                CmdInput.Text = _cmdHistory.Older(CmdInput.Text);
+                CmdInput.CaretIndex = CmdInput.Text.Length;
+                e.Handled = true;
+                break;
+            case Key.Down:
+                CmdInput.Text = _cmdHistory.Newer();
+                CmdInput.CaretIndex = CmdInput.Text.Length;
+                e.Handled = true;
+                break;
+            case Key.Tab:
+                CompleteRemotePath();
+                e.Handled = true;
+                break;
+            case Key.Enter:
+                SendCurrentCommand();
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void SendCurrentCommand()
+    {
+        var text = CmdInput.Text;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        if (ActiveSession is not { Connected: true })
+        {
+            SetStatus("无活动会话");
+            return;
+        }
+
+        text = ResolveCommandParameters(text);
+        if (text == null) return;
+
+        ActiveSession.SendText(text + "\r");
+        _cmdHistory.Push(text);
+        CmdInput.Text = "";
+        CmdInput.Focus(); // 发送后焦点留在命令框（底栏 UX，对齐 mac sendCommandBox）
+    }
+
+    private string? AskParam(string name, Window? owner = null)
+    {
+        var win = new Window
+        {
+
+            Background = (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["BrushBg"],
+            Foreground = (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["BrushText"],
+            Title = "参数 " + name, Width = 320, SizeToContent = SizeToContent.Height, Owner = owner ?? this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false
+        };
+        var sp = new StackPanel { Margin = new Thickness(14) };
+        sp.Children.Add(new TextBlock { Text = $"请输入 ${{{name}}} 的值", Margin = new Thickness(0, 0, 0, 8) });
+        var tb = new TextBox();
+        sp.Children.Add(tb);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+        var ok = new Button { Content = "确定", Width = 72, Margin = new Thickness(0, 0, 8, 0), IsDefault = true };
+        var cancel = new Button { Content = "取消", Width = 72, IsCancel = true };
+        var okClicked = false;
+        ok.Click += (_, _) => { okClicked = true; win.DialogResult = true; };
+        row.Children.Add(ok); row.Children.Add(cancel);
+        sp.Children.Add(row);
+        win.Content = sp;
+        tb.Focus();
+        var result = win.ShowDialog();
+        return result == true && okClicked ? tb.Text : null;
+    }
+
+    private string? ResolveCommandParameters(string text, Window? owner = null)
+    {
+        if (!Store.CommandParams.HasUnresolved(text)) return text;
+        var values = new Dictionary<string, string>();
+        foreach (var name in Store.CommandParams.Parse(text))
+        {
+            var value = AskParam(name, owner);
+            if (value == null) return null;
+            values[name] = value;
+        }
+        return Store.CommandParams.Render(text, values);
+    }
+
+    /// <summary>Tab 补全：把最后一个 token 当远端路径前缀，用 ls 列同级候选，补到公共前缀。</summary>
+    private void CompleteRemotePath()
+    {
+        if (ActiveSession is not { Connected: true } session) return;
+        var text = CmdInput.Text;
+        var lastSpace = text.LastIndexOf(' ');
+        if (lastSpace < 0) return; // 第一个 token 是命令名，不补路径
+        var prefixPart = text[..(lastSpace + 1)];
+        var token = text[(lastSpace + 1)..];
+
+        string dir, stub;
+        var slash = token.LastIndexOf('/');
+        if (slash >= 0)
+        {
+            dir = token[..slash].Length == 0 ? "/" : token[..(slash + 1)];
+            stub = token[(slash + 1)..];
+        }
+        else
+        {
+            dir = Sftp.CurrentRemotePath;
+            stub = token;
+        }
+        var quoted = dir.Replace("'", "'\\''");
+        _ = CompleteRemotePathAsync(session, prefixPart, token, dir, stub, quoted);
+    }
+
+    private async Task CompleteRemotePathAsync(TerminalSession session, string prefixPart, string token, string dir, string stub, string quoted)
+    {
+        var outp = await session.ExecAsync($"ls -1ap '{quoted}' 2>/dev/null");
+        if (!IsActiveSession(session)) return;
+        var names = outp.Split('\n')
+            .Select(s => s.TrimEnd('\r'))
+            .Where(s => s.Length > 0 && s != "./" && s != "../" && (stub.Length == 0 || s.StartsWith(stub)))
+            .ToList();
+        if (names.Count == 0) return;
+        if (names.Count == 1)
+        {
+            var joined = token.Contains('/') ? dir + names[0] : names[0];
+            CmdInput.Text = prefixPart + joined;
+        }
+        else
+        {
+            var common = CommonPrefix(names);
+            if (common.Length > stub.Length)
+            {
+                var joined = token.Contains('/') ? dir + common : common;
+                CmdInput.Text = prefixPart + joined;
+            }
+            SetStatus(string.Join("  ", names.Take(8)));
+        }
+        CmdInput.CaretIndex = CmdInput.Text.Length;
+    }
+
+    private static string CommonPrefix(List<string> list)
+    {
+        if (list.Count == 0) return "";
+        var p = list[0];
+        foreach (var s in list.Skip(1))
+            while (!s.StartsWith(p) && p.Length > 0) p = p[..^1];
+        return p;
+    }
+
+    /// <summary>P1：SSH 断开/关标签 → 清 SFTP + 关系统信息窗口。</summary>
+    private void ClearSessionSidePanels(bool releaseSftp = true)
+    {
+        if (releaseSftp) try { Sftp.Cleanup(); } catch { }
+        try { DockPathText.Text = "远端未连接"; } catch { }
+        try
+        {
+            if (_sysInfoWin is { IsVisible: true })
+            {
+                _sysInfoWin.Close();
+            }
+        }
+        catch { }
+        _sysInfoWin = null;
+        try { ConnectAnim.HideNow(); } catch { }
+    }
+
+    /// <summary>命令栏「历史」按钮：按当前输入过滤历史，弹出选取菜单。</summary>
+    private void ShowCommandSuggestions_Click(object sender, RoutedEventArgs e) => ShowCommandSuggestions();
+
+    private void ShowBatchCommand_Click(object sender, RoutedEventArgs e) => ShowBatchCommandDialog();
+
+    /// <summary>
+    /// W4c：只面向当前已连接会话的显式批量执行入口。它使用独立 ExecAsync 通道，
+    /// 不复用或改变现有“发送到所有已连接会话”的交互 shell 广播语义。
+    /// </summary>
+    private void ShowBatchCommandDialog()
+    {
+        var targets = Sessions.Items.OfType<TabItem>()
+            .Where(tab => tab.Tag is TerminalSession { Connected: true })
+            .Select(tab => ((TerminalSession)tab.Tag, ((TerminalSession)tab.Tag).TabTitle))
+            .ToList();
+        if (targets.Count == 0) { SetStatus("没有可用于批量执行的已连接会话"); return; }
+        if (System.Threading.Interlocked.CompareExchange(ref _batchCommandBusy, 0, 0) != 0)
+        {
+            SetStatus("已有批量任务正在执行");
+            return;
+        }
+
+        var win = new Window
+        {
+            Title = "批量执行命令", Width = 520, SizeToContent = SizeToContent.Height,
+            MaxHeight = 620, Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+            Background = (Brush)Application.Current.Resources["BrushBg"],
+            Foreground = (Brush)Application.Current.Resources["BrushText"],
+        };
+        var root = new StackPanel { Margin = new Thickness(14) };
+        root.Children.Add(new TextBlock { Text = "命令（仅对勾选的已连接会话执行）" });
+        var commandBox = new TextBox
+        {
+            Text = CmdInput.Text, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+            Height = 88, Margin = new Thickness(0, 4, 0, 10), VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            FontFamily = (FontFamily)Application.Current.Resources["FontMono"],
+        };
+        root.Children.Add(commandBox);
+        root.Children.Add(new TextBlock
+        {
+            Text = $"最多并发 {BatchCommandConcurrency} 台；单台失败继续；结果在完成后汇总。",
+            FontSize = 11, Foreground = (Brush)Application.Current.Resources["BrushMuted"], Margin = new Thickness(0, 0, 0, 6),
+        });
+        var targetBox = new StackPanel();
+        foreach (var (session, title) in targets)
+            targetBox.Children.Add(new CheckBox { Content = title, Tag = session, IsChecked = true, Margin = new Thickness(0, 2, 0, 2) });
+        root.Children.Add(new ScrollViewer { Content = targetBox, MaxHeight = 230, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+        var run = new Button { Content = "执行", Width = 72, Margin = new Thickness(0, 0, 8, 0), IsDefault = true };
+        var cancel = new Button { Content = "取消", Width = 72, IsCancel = true };
+        actions.Children.Add(run); actions.Children.Add(cancel); root.Children.Add(actions);
+        win.Content = root;
+
+        List<(TerminalSession session, string title)>? selectedTargets = null;
+        string? command = null;
+        run.Click += (_, _) =>
+        {
+            command = ResolveCommandParameters(commandBox.Text.Trim(), win);
+            if (string.IsNullOrWhiteSpace(command)) return;
+            selectedTargets = targetBox.Children.OfType<CheckBox>()
+                .Where(box => box.IsChecked == true && box.Tag is TerminalSession)
+                .Select(box => ((TerminalSession)box.Tag, box.Content?.ToString() ?? "会话"))
+                .ToList();
+            if (selectedTargets.Count == 0)
+            {
+                MessageBox.Show(win, "请至少选择一个已连接会话。", "批量执行", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            win.DialogResult = true;
+        };
+        commandBox.Focus();
+        commandBox.CaretIndex = commandBox.Text.Length;
+
+        if (win.ShowDialog() == true && command != null && selectedTargets != null)
+            _ = RunBatchCommandAsync(command, selectedTargets);
+    }
+
+    private async Task RunBatchCommandAsync(string command, List<(TerminalSession session, string title)> targets)
+    {
+        if (System.Threading.Interlocked.CompareExchange(ref _batchCommandBusy, 1, 0) != 0) return;
+        _batchResultWindow.ShowRunning($"批量执行（{targets.Count} 台）");
+        try
+        {
+            using var gate = new SemaphoreSlim(BatchCommandConcurrency);
+            var tasks = targets.Select(async target =>
+            {
+                await gate.WaitAsync();
+                try
+                {
+                    var output = await target.session.ExecAsync(command);
+                    var failed = output.StartsWith("执行失败", StringComparison.Ordinal);
+                    return new BatchCommandResult(target.title, !failed, output);
+                }
+                catch (Exception ex)
+                {
+                    return new BatchCommandResult(target.title, false, "执行失败: " + ex.Message);
+                }
+                finally { gate.Release(); }
+            });
+            var results = await Task.WhenAll(tasks);
+            _batchResultWindow.ShowText(FormatBatchResults(command, results), "批量执行结果");
+        }
+        finally { System.Threading.Interlocked.Exchange(ref _batchCommandBusy, 0); }
+    }
+
+    private static string FormatBatchResults(string command, IEnumerable<BatchCommandResult> results)
+    {
+        var all = results.ToList();
+        var success = all.Count(result => result.Success);
+        var text = $"命令：{command}\n目标：{all.Count} 台，成功：{success}，失败：{all.Count - success}\n";
+        foreach (var result in all)
+        {
+            var output = result.Output ?? "";
+            if (output.Length > BatchOutputLimit) output = output[..BatchOutputLimit] + "\n…（输出已截断）";
+            text += $"\n===== {(result.Success ? "成功" : "失败")} · {result.Title} =====\n{output.TrimEnd()}\n";
+        }
+        return text;
+    }
+
+    private sealed record BatchCommandResult(string Title, bool Success, string Output);
+
+    /// <summary>本地建议只回填输入框；不会执行命令，也不会触发远端路径查询。</summary>
+    private void ShowCommandSuggestions()
+    {
+        var suggestions = Store.CommandSuggestions.Build(CmdInput.Text, _cmdHistory.Items, Cmds.CommandStore.Commands);
+        if (suggestions.Count == 0) { SetStatus("暂无命令建议"); return; }
+
+        var menu = new ContextMenu { PlacementTarget = CmdInput, Placement = System.Windows.Controls.Primitives.PlacementMode.Top };
+        foreach (var suggestion in suggestions)
+        {
+            var item = new MenuItem
+            {
+                Header = SuggestionHeader(suggestion),
+                ToolTip = "选择后仅回填到命令框；按 Enter 或“发送”才会执行",
+            };
+            item.Click += (_, _) =>
+            {
+                CmdInput.Text = suggestion.Text;
+                CmdInput.Focus();
+                CmdInput.CaretIndex = CmdInput.Text.Length;
+            };
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem { Header = "远端路径：按 Tab 补全", IsEnabled = false });
+        menu.IsOpen = true;
+    }
+
+    private static UIElement SuggestionHeader(Store.CommandSuggestion suggestion)
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 1, 20, 1) };
+        panel.Children.Add(new TextBlock { Text = suggestion.Label ?? suggestion.Text, FontWeight = FontWeights.SemiBold });
+        panel.Children.Add(new TextBlock
+        {
+            Text = suggestion.Label == null ? suggestion.Source : $"{suggestion.Source} · {suggestion.Text}",
+            FontSize = 10,
+            Foreground = System.Windows.Media.Brushes.Gray,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 420,
+        });
+        return panel;
+    }
+
+    private void ShowCommandHistory_Click(object sender, RoutedEventArgs e)
+    {
+        var items = _cmdHistory.Filter(CmdInput.Text);
+        if (items.Count == 0) { SetStatus("暂无历史命令"); return; }
+        var menu = new ContextMenu { PlacementTarget = CmdInput, Placement = System.Windows.Controls.Primitives.PlacementMode.Top };
+        foreach (var c in items)
+        {
+            var mi = new MenuItem();
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var tb = new TextBlock { Text = c, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
+            grid.Children.Add(tb);
+
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, Visibility = Visibility.Hidden };
+            Grid.SetColumn(sp, 1);
+
+            var btnRun = new Button { Content = "运行", Style = (Style)FindResource("PillButton"), Margin = new Thickness(4,0,0,0) };
+            btnRun.Click += (_, ev) => { ev.Handled = true; menu.IsOpen = false; CmdInput.Text = c; SendCurrentCommand(); };
+
+            var btnCopy = new Button { Content = "复制", Style = (Style)FindResource("PillButton"), Margin = new Thickness(4,0,0,0) };
+            btnCopy.Click += (_, ev) => { ev.Handled = true; menu.IsOpen = false; Clipboard.SetText(c); };
+
+            var btnDel = new Button { Content = "删除", Style = (Style)FindResource("PillButton"), Margin = new Thickness(4,0,0,0) };
+            btnDel.Click += (_, ev) => { ev.Handled = true; menu.IsOpen = false; _cmdHistory.Remove(c); };
+
+            sp.Children.Add(btnRun);
+            sp.Children.Add(btnCopy);
+            sp.Children.Add(btnDel);
+            grid.Children.Add(sp);
+
+            mi.Header = grid;
+            mi.MouseEnter += (_, _) => sp.Visibility = Visibility.Visible;
+            mi.MouseLeave += (_, _) => sp.Visibility = Visibility.Hidden;
+            mi.Click += (_, _) => { CmdInput.Text = c; CmdInput.Focus(); CmdInput.CaretIndex = c.Length; };
+            menu.Items.Add(mi);
+        }
+
+        menu.Items.Add(new Separator());
+        var clearMi = new MenuItem { Header = "清空全部历史记录", Foreground = System.Windows.Media.Brushes.Red };
+        clearMi.Click += (_, _) => { _cmdHistory.Clear(); menu.IsOpen = false; };
+        menu.Items.Add(clearMi);
+
+        menu.IsOpen = true;
+    }
+
+    // =====================================================================
+    // 底部坞：文件操作图标（转发给 SftpPanel）
+    // =====================================================================
+    private void SftpUp_Click(object sender, RoutedEventArgs e) => Sftp.GoUp();
+    private void SftpRefresh_Click(object sender, RoutedEventArgs e) => Sftp.Refresh();
+    private void SftpDownload_Click(object sender, RoutedEventArgs e) => Sftp.Download();
+    private void SftpUpload_Click(object sender, RoutedEventArgs e) => Sftp.Upload();
+    private void SftpNewFile_Click(object sender, RoutedEventArgs e) => Store.AsyncTaskObserver.Observe(Sftp.NewFile(), "sftp", "新建文件", err => Dispatcher.BeginInvoke(() => SetStatus("新建文件失败: " + err)));
+    private void SftpMkdir_Click(object sender, RoutedEventArgs e) => Store.AsyncTaskObserver.Observe(Sftp.Mkdir(), "sftp", "新建目录", err => Dispatcher.BeginInvoke(() => SetStatus("新建目录失败: " + err)));
+    private void SftpDelete_Click(object sender, RoutedEventArgs e) => Store.AsyncTaskObserver.Observe(Sftp.Delete(), "sftp", "删除", err => Dispatcher.BeginInvoke(() => SetStatus("删除失败: " + err)));
+    private void SftpToggleLocal_Click(object sender, RoutedEventArgs e) => Sftp.ToggleLocal();
+
+    /// <summary>坞里的机器人按钮：切换左栏「本地文件 / 与本机 agent 对话」。</summary>
+
+    // =====================================================================
+    // 监控轮询（对齐 mac AppDelegate+Sessions.startMonitor，3 秒一次）
+    // =====================================================================
+    /// <summary>
+    /// 侧栏监控轮询。GitHub #2 流畅度：侧栏折叠跳过；单飞防 3s tick + 切 tab 并发 Exec mon。
+    /// </summary>
+    private void KickPollMonitorDebounced()
+    {
+        // 切 tab 1.2s 内不强制 kick；定时器仍会跑
+        if ((DateTime.UtcNow - _lastPollKick).TotalSeconds < 1.2) return;
+        _ = PollMonitor();
+    }
+
+    private void FitActiveTerminal()
+    {
+        try
+        {
+            if (ActiveSession is { } s)
+                _ = s.View.CoreWebView2?.ExecuteScriptAsync("try{window.pixFit&&window.pixFit()}catch(e){}");
+        }
+        catch { /* ignore */ }
+    }
+
+    private async Task PollMonitor()
+    {
+        if (_sideCollapsed) return;
+        // 最小化/隐藏：停掉远端 mon 与 UI 重建
+        if (WindowState == WindowState.Minimized || !IsVisible) return;
+        if (System.Threading.Interlocked.CompareExchange(ref _pollMonitorBusy, 1, 0) != 0) return;
+        try
+        {
+            var session = ActiveSession;
+            // 本机 / 无 SSH：不跑 Linux mon 脚本
+            if (session is not { Connected: true }
+                || session.SourceHost?.IsLocal == true)
+            {
+                Monitor.SetConnected(session is { Connected: true }, session?.SourceHost?.Host ?? session?.HostName ?? "");
+                return;
+            }
+            var host = session.SourceHost?.Host ?? session.HostName;
+            Monitor.SetConnected(true, host);
+            _lastPollKick = DateTime.UtcNow;
+            // 跑监控脚本；输出里要有 ===mon=== 标记才解析，避免把普通命令输出当监控数据。
+            // 监控轮询使用 5s 较短超时，防止慢会话长期占用全局单飞锁阻塞其他标签刷新。
+            var outp = await session.ExecAsync(
+                UI.MonitorSidebar.MonitorCommandFor(Monitor.SelectedNetworkInterface),
+                TimeSpan.FromSeconds(5));
+            if (!IsActiveSession(session)) return; // 轮询期间用户切走了
+            if (outp != null && outp.Contains("===mon===")) Monitor.Update(UI.MonitorSidebar.ParseMonitor(outp));
+            // 本地→SSH 延迟：使用目标主机端口（默认 22）TCP 测时，3s 节流
+            if ((DateTime.UtcNow - _lastPingAt).TotalSeconds >= 3)
+            {
+                _lastPingAt = DateTime.UtcNow;
+                var port = session.SourceHost?.Port is > 0 and <= 65535 ? session.SourceHost.Port : 22;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        using var tcp = new System.Net.Sockets.TcpClient();
+                        await tcp.ConnectAsync(host, port).WaitAsync(TimeSpan.FromSeconds(2));
+                        sw.Stop();
+                        Monitor.PushPing(sw.Elapsed.TotalMilliseconds);
+                    }
+                    catch { /* 超时/不通 — 跳过，下次重试 */ }
+                });
+            }
+        }
+        finally
+        {
+            System.Threading.Interlocked.Exchange(ref _pollMonitorBusy, 0);
+        }
+    }
+
+    // =====================================================================
+    // 系统信息：结构化卡片面板（对齐 mac UI/SysInfoPanel.swift + Monitor/SysInfoParser.swift）
+    // =====================================================================
+    private async Task ShowSysInfo()
+    {
+        Log.Info("打开系统信息面板", "ui");
+        if (ActiveSession is not { Connected: true } session) { MessageBox.Show(this, "请先连接一个会话。", "系统信息"); return; }
+        try { _sysInfoWin?.Close(); } catch { }
+        var win = new UI.SysInfoWindow { Owner = this, Title = "系统信息 · " + (session.SourceHost?.Display ?? session.HostName) };
+        // 本机 / Windows 远端走 PowerShell；Linux/macOS 走多 OS POSIX 脚本（uname 分支）。
+        // OsId 未知时：先试 POSIX，若无 hostname= 关键行再回落 WindowsCommand（覆盖 Windows OpenSSH 默认 shell 非 sh 的情况）。
+        var isLocal = session.SourceHost?.IsLocal == true;
+        var osId = session.SourceHost?.OsId;
+        win.OnRefresh = async () =>
+        {
+            if (!IsActiveSession(session)) return "";
+            var cmd = UI.SysInfoWindow.CommandFor(isLocal, osId);
+            var text = await session.ExecAsync(cmd);
+            if (!isLocal
+                && !ReferenceEquals(cmd, UI.SysInfoWindow.WindowsCommand)
+                && cmd != UI.SysInfoWindow.WindowsCommand
+                && !LooksLikeSysInfoOutput(text))
+            {
+                var retry = await session.ExecAsync(UI.SysInfoWindow.WindowsCommand);
+                if (LooksLikeSysInfoOutput(retry)) text = retry;
+            }
+            return text ?? "";
+        };
+        win.Closed += (_, _) => { if (ReferenceEquals(_sysInfoWin, win)) _sysInfoWin = null; };
+        _sysInfoWin = win;
+        win.Show();
+        await win.Reload();
+    }
+
+    /// <summary>系统信息采集输出是否看起来有效（至少有 hostname= 行）。</summary>
+    private static bool LooksLikeSysInfoOutput(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        // 执行失败前缀（ExecAsync 异常时返回）
+        if (text.StartsWith("执行失败", StringComparison.Ordinal)) return false;
+        return text.Contains("hostname=", StringComparison.Ordinal)
+            || text.Contains("mem_total_mb=", StringComparison.Ordinal)
+            || text.Contains("cpu_model=", StringComparison.Ordinal);
+    }
+
+    // =====================================================================
+    // 汉堡菜单（嵌套：文件/查看/选项 + 密钥管理器 + 云端同步 + 帮助，对齐 mac #mainMenu）
+    // =====================================================================
+    private void OpenMenu_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu { PlacementTarget = MenuBtn, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+
+        var file = new MenuItem { Header = "文件" };
+        file.Items.Add(Item("连接管理器…", () => ShowConnectionManager()));
+        file.Items.Add(Item("新建连接…", NewHostFlow));
+        file.Items.Add(Item("连接", MenuConnect));
+        file.Items.Add(Item("断开", MenuDisconnect));
+        file.Items.Add(Item("重新连接", MenuReconnect));
+        file.Items.Add(new Separator());
+        file.Items.Add(Item("密钥管理…", OpenKeyManager));
+        file.Items.Add(Item("主机指纹管理…", OpenFingerprintManager));
+        file.Items.Add(new Separator());
+        file.Items.Add(Item("导入主机…", ImportHosts));
+        file.Items.Add(Item("导出主机…", ExportHosts));
+        menu.Items.Add(file);
+
+        var view = new MenuItem { Header = "查看" };
+        view.Items.Add(Item("显示/隐藏侧栏", () => SetSidebarCollapsed(!_sideCollapsed)));
+        view.Items.Add(Item("显示/隐藏底栏", () => SetDockCollapsed(!_dockCollapsed)));
+        view.Items.Add(Item("文件面板", () => SetFilesActive(true)));
+        view.Items.Add(Item("命令面板", () => SetFilesActive(false)));
+        view.Items.Add(new Separator());
+        view.Items.Add(Item("系统信息", () => _ = ShowSysInfo()));
+        view.Items.Add(Item("进程管理", () => MenuToolRun(UI.ToolsPanel.CmdProcess, "进程管理")));
+        view.Items.Add(Item("网络监控", () => MenuToolRun(UI.ToolsPanel.CmdNetwork, "网络监控")));
+        menu.Items.Add(view);
+
+        var options = new MenuItem { Header = "选项" };
+        options.Items.Add(Item("设置…", OpenSettings));
+        options.Items.Add(Item("代理服务器…", OpenProxyWindow));
+        menu.Items.Add(options);
+
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("密钥管理器", OpenKeyManager));   // 对齐 mac 顶层 menuKeyMgr（原先误接到自定义加速）
+        menu.Items.Add(Item("主机指纹管理…", OpenFingerprintManager));
+
+        var cloud = new MenuItem { Header = "云端同步" };
+        cloud.Items.Add(Item("备份选项配置…", OpenBackupWindow));
+        cloud.Items.Add(new Separator());
+        cloud.Items.Add(Item("WebDAV 设置…", WebdavConfigure));
+        cloud.Items.Add(Item("上传到 WebDAV", async () => { try { await WebdavPush(); } catch (Exception ex) { Log.Error("上传 WebDAV 异常: " + ex.Message, "backup"); } }));
+        cloud.Items.Add(Item("从 WebDAV 恢复", async () => { try { await WebdavPull(); } catch (Exception ex) { Log.Error("恢复 WebDAV 异常: " + ex.Message, "backup"); } }));
+        cloud.Items.Add(new Separator());
+        cloud.Items.Add(Item("立即导出本地包…", ExportHosts));
+        cloud.Items.Add(Item("从本地包导入…", ImportHosts));
+        menu.Items.Add(cloud);
+
+        menu.Items.Add(Item("软件更新", CheckUpdate));   // 对齐 mac 顶层 checkUpdate
+
+
+
+        menu.Items.Add(new Separator());
+        var help = new MenuItem { Header = "帮助" };
+        help.Items.Add(Item("关于 NexShell", () => MessageBox.Show(this, $"NexShell {AppVersion}\nWindows 原生 SSH / SFTP 客户端\nWPF + WebView2/xterm.js + SSH.NET\nhttps://github.com/miozen/nexshell", "关于")));
+        help.Items.Add(new Separator());
+        help.Items.Add(Item("项目仓库", () => { try { Process.Start(new ProcessStartInfo("https://github.com/miozen/nexshell") { UseShellExecute = true }); } catch { } }));
+        menu.Items.Add(help);
+
+        // 暗色主题：系统 ContextMenu 默认白底，而 Window.Foreground 是浅色字 → 白底看不见字。
+        menu.SetResourceReference(Control.BackgroundProperty, "BrushBg2");
+        menu.SetResourceReference(Control.ForegroundProperty, "BrushText");
+        menu.SetResourceReference(Control.BorderBrushProperty, "BrushBorderStrong");
+        ApplyMenuTheme(menu);
+        menu.IsOpen = true;
+    }
+
+    /// <summary>递归给 MenuItem 上主题前景，防止暗色白底无字。</summary>
+    private static void ApplyMenuTheme(ItemsControl root)
+    {
+        foreach (var obj in root.Items)
+        {
+            if (obj is MenuItem mi)
+            {
+                mi.SetResourceReference(Control.ForegroundProperty, "BrushText");
+                mi.SetResourceReference(Control.BackgroundProperty, "BrushBg2");
+                if (mi.HasItems) ApplyMenuTheme(mi);
+            }
+            else if (obj is Separator sep)
+            {
+                sep.SetResourceReference(Control.BackgroundProperty, "BrushBorder");
+            }
+        }
+    }
+
+
+    private static MenuItem Item(string header, Action action)
+    {
+        var mi = new MenuItem { Header = header };
+        mi.Click += (_, _) => action();
+        return mi;
+    }
+
+    private void MenuConnect()
+    {
+        if (ActiveSession is { Connected: false }) { MenuReconnect(); return; }
+        ShowConnectionManager();
+    }
+    private void DisconnectForLifecycle(TerminalSession session)
+    {
+        _lifecycleDisconnectingSession = session;
+        try { session.Disconnect(); }
+        finally { _lifecycleDisconnectingSession = null; }
+    }
+
+    private async void MenuDisconnect()
+    {
+        var session = ActiveSession;
+        if (session == null || Interlocked.Exchange(ref _disconnectQueued, 1) != 0) return;
+        await _sessionLifecycleGate.WaitAsync();
+        try
+        {
+            if (IsActiveSession(session)) await Sftp.CleanupAsync();
+            DisconnectForLifecycle(session);
+            if (IsActiveSession(session))
+            {
+                ClearSessionSidePanels(releaseSftp: false);
+                RefreshConnState();
+                SetStatus("已断开");
+            }
+        }
+        finally
+        {
+            _sessionLifecycleGate.Release();
+            Volatile.Write(ref _disconnectQueued, 0);
+        }
+    }
+    /// <summary>重新连接：原地复用当前标签（见 ReconnectInPlaceAsync —— 旧实现会多开一个标签页）。</summary>
+    private void MenuReconnect()
+    {
+        if (Sessions.SelectedItem is TabItem item) _ = ReconnectInPlaceAsync(item);
+    }
+
+    /// <summary>软件更新：对齐 mac AppUpdate/checkUpdate。
+    /// 请求 GitHub Releases latest，semver 比较；网络/解析失败不谎称已是最新。</summary>
+    private void CheckUpdate()
+    {
+        SetStatus("检查更新…");
+        _ = CheckUpdateAsync();
+    }
+
+    private async Task CheckUpdateAsync()
+    {
+        const string repo = "miozen/nexshell";
+        const string releasesUrl = "https://github.com/" + repo + "/releases";
+        const string apiUrl = "https://api.github.com/repos/" + repo + "/releases?per_page=100&page=";
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            http.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/vnd.github+json");
+            http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "NexShell/" + AppVersion);
+            var releases = await NexShell.Store.ReleaseSelection.ReadPages(async pageNumber =>
+            {
+                using var response = await http.GetAsync(apiUrl + pageNumber);
+                response.EnsureSuccessStatusCode();
+                return await response.Content.ReadAsStringAsync();
+            });
+            using var all = JsonDocument.Parse(JsonSerializer.Serialize(releases));
+            var selected = NexShell.Store.ReleaseSelection.Choose(all.RootElement, "windows");
+            if (selected == null)
+            {
+                SetStatus("无法获取更新信息");
+                MessageBox.Show(this, "无法解析远端版本号。", "检查更新",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            var (latest, root) = selected.Value;
+            var tag = root.GetProperty("tag_name").GetString() ?? "";
+
+            // 该次 release 页（优先 html_url）
+            string? releasePage = null;
+            if (root.TryGetProperty("html_url", out var hu)) releasePage = hu.GetString();
+            if (string.IsNullOrEmpty(releasePage))
+                releasePage = $"https://github.com/{repo}/releases/tag/{tag}";
+
+            // 匹配 win-x64 安装包 / zip
+            string? assetName = null, assetUrl = null;
+            if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+            {
+                string[] hints = { "win-x64-setup.exe", "win-x64.zip", "windows-x64", "win64" };
+                foreach (var hint in hints)
+                {
+                    foreach (var a in assets.EnumerateArray())
+                    {
+                        var n = a.TryGetProperty("name", out var an) ? an.GetString() ?? "" : "";
+                        var u = a.TryGetProperty("browser_download_url", out var au) ? au.GetString() : null;
+                        if (!string.IsNullOrEmpty(n) && !string.IsNullOrEmpty(u)
+                            && n.Contains(hint, StringComparison.OrdinalIgnoreCase))
+                        {
+                            assetName = n; assetUrl = u; break;
+                        }
+                    }
+                    if (assetUrl != null) break;
+                }
+                if (assetUrl == null)
+                {
+                    foreach (var a in assets.EnumerateArray())
+                    {
+                        var n = a.TryGetProperty("name", out var an) ? an.GetString() ?? "" : "";
+                        var u = a.TryGetProperty("browser_download_url", out var au) ? au.GetString() : null;
+                        var low = n.ToLowerInvariant();
+                        if ((low.Contains("win") || low.Contains("windows"))
+                            && (low.EndsWith(".exe") || low.EndsWith(".zip") || low.EndsWith(".msi"))
+                            && !string.IsNullOrEmpty(u))
+                        {
+                            assetName = n; assetUrl = u; break;
+                        }
+                    }
+                }
+            }
+
+            var cmp = CompareSemver(latest, AppVersion);
+            if (cmp > 0)
+            {
+                SetStatus($"发现新版本 {latest}");
+                var info = $"发现新版本 {latest}\n当前 {AppVersion}，来源 GitHub Releases（{repo}）。";
+                if (!string.IsNullOrEmpty(assetName)) info += $"\n匹配资产：{assetName}";
+
+                if (!string.IsNullOrEmpty(assetUrl) && !string.IsNullOrEmpty(assetName))
+                {
+                    var ans = MessageBox.Show(this,
+                        info + "\n\n是 = 下载并打开\n否 = 打开发行页\n取消 = 稍后",
+                        "软件更新", MessageBoxButton.YesNoCancel, MessageBoxImage.Information);
+                    if (ans == MessageBoxResult.Yes)
+                        await DownloadReleaseAssetAsync(assetUrl!, assetName!);
+                    else if (ans == MessageBoxResult.No)
+                        Process.Start(new ProcessStartInfo(releasePage!) { UseShellExecute = true });
+                }
+                else
+                {
+                    var ans = MessageBox.Show(this,
+                        info + "\n\n是否打开发行页？",
+                        "软件更新", MessageBoxButton.YesNo, MessageBoxImage.Information);
+                    if (ans == MessageBoxResult.Yes)
+                        Process.Start(new ProcessStartInfo(releasePage!) { UseShellExecute = true });
+                }
+            }
+            else
+            {
+                SetStatus($"已是最新版本 {AppVersion}");
+                MessageBox.Show(this, $"当前 {AppVersion} 已是最新版本（GitHub Releases）", "已是最新",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            Log.Info($"检查更新结果 latest={latest} current={AppVersion} cmp={cmp} asset={assetName ?? "-"}", "update");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"检查更新失败: {ex.Message}", "update");
+            SetStatus("无法获取更新信息");
+            var fail = MessageBox.Show(this,
+                "无法获取更新信息（网络或仓库不可达）。\n是否打开发行页？",
+                "检查更新", MessageBoxButton.YesNo, MessageBoxImage.Information);
+            if (fail == MessageBoxResult.Yes)
+                Process.Start(new ProcessStartInfo(releasesUrl) { UseShellExecute = true });
+        }
+    }
+
+    /// <summary>下载 release 资产到「下载」目录并打开。</summary>
+    private async Task DownloadReleaseAssetAsync(string url, string name)
+    {
+        try
+        {
+            SetStatus($"正在下载 {name}…");
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            Directory.CreateDirectory(dir);
+            var dest = Path.Combine(dir, name);
+            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+            http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "NexShell/" + AppVersion);
+            var bytes = await http.GetByteArrayAsync(url);
+            await File.WriteAllBytesAsync(dest, bytes);
+            SetStatus($"已下载 {name}");
+            Process.Start(new ProcessStartInfo(dest) { UseShellExecute = true });
+            // 顺带在资源管理器中选中
+            try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{dest}\"") { UseShellExecute = true }); }
+            catch { /* 忽略 */ }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"下载更新失败: {ex.Message}", "update");
+            SetStatus("下载失败");
+            MessageBox.Show(this, "下载失败：" + ex.Message, "软件更新",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    /// <summary>状态栏 GitHub Mark → 打开仓库主页。</summary>
+    private void GitHubMark_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("https://github.com/miozen/nexshell") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "无法打开浏览器：" + ex.Message, "NexShell",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    /// <summary>去掉前缀 v，只留版本主体。</summary>
+    private static string NormalizeVersion(string raw)
+    {
+        var s = (raw ?? "").Trim();
+        if (s.StartsWith("v", StringComparison.OrdinalIgnoreCase)) s = s[1..];
+        return s.Trim();
+    }
+
+    /// <summary>语义化比较：a&gt;b → 1，a&lt;b → -1，相等 0（缺失段按 0）。</summary>
+    private static int CompareSemver(string a, string b)
+    {
+        static int[] Parts(string v) =>
+            NormalizeVersion(v).Split('.').Select(p =>
+            {
+                var digits = new string(p.TakeWhile(char.IsDigit).ToArray());
+                return int.TryParse(digits, out var n) ? n : 0;
+            }).ToArray();
+
+        var x = Parts(a);
+        var y = Parts(b);
+        var n = Math.Max(x.Length, y.Length);
+        for (var i = 0; i < n; i++)
+        {
+            var l = i < x.Length ? x[i] : 0;
+            var r = i < y.Length ? y[i] : 0;
+            if (l != r) return l > r ? 1 : -1;
+        }
+        return 0;
+    }
+
+    private async Task TermCopy()
+    {
+        // 焦点在命令输入时：复制走当前选区（命令框 / 编辑器），别硬拉终端选区
+        if (PasteTargetIsCommandBox())
+        {
+            try
+            {
+                if (CmdInput.IsKeyboardFocusWithin && !string.IsNullOrEmpty(CmdInput.SelectedText))
+                { Clipboard.SetText(CmdInput.SelectedText); return; }
+                if (Cmds.Visibility == Visibility.Visible && Cmds.IsKeyboardFocusWithin
+                    && !string.IsNullOrEmpty(Cmds.Editor.SelectedText))
+                { Clipboard.SetText(Cmds.Editor.SelectedText); return; }
+            }
+            catch { /* 剪贴板偶发占用 */ }
+        }
+        if (ActiveSession == null) return;
+        var text = await ActiveSession.GetSelectionAsync();
+        if (!string.IsNullOrEmpty(text)) Clipboard.SetText(text);
+    }
+
+    /// <summary>P0：粘贴优先进命令输入框。菜单/快捷键若总绑 TermPaste，命令板聚焦时也会把命令打进终端。</summary>
+    private void TermPaste()
+    {
+        if (PasteIntoCommandBoxIfFocused()) return;
+        if (ActiveSession == null) return;
+        try { var text = Clipboard.GetText(); if (!string.IsNullOrEmpty(text)) ActiveSession.SendText(text); } catch { }
+    }
+
+    private bool PasteTargetIsCommandBox()
+    {
+        // 严格按焦点：只有命令框/命令板编辑器聚焦才截胡，终端聚焦时仍进终端
+        if (CmdInput.IsKeyboardFocusWithin) return true;
+        if (Cmds.Visibility == Visibility.Visible
+            && (Cmds.IsKeyboardFocusWithin || Cmds.Editor.IsKeyboardFocusWithin || Cmds.Editor.IsFocused))
+            return true;
+        return false;
+    }
+
+    /// <summary>命令输入聚焦时把剪贴板塞进命令框，返回 true 表示已处理。</summary>
+    private bool PasteIntoCommandBoxIfFocused()
+    {
+        if (!PasteTargetIsCommandBox()) return false;
+        string clip;
+        try { clip = Clipboard.GetText(); } catch { return true; } // 聚焦命令框但剪贴板炸了，也别漏进终端
+        if (string.IsNullOrEmpty(clip)) return true;
+
+        // 1) 底栏单行 CmdInput
+        if (CmdInput.IsKeyboardFocusWithin)
+        {
+            var oneLine = clip.Replace("\r\n", " ").Replace("\n", " ").Replace("\r", " ");
+            var start = CmdInput.SelectionStart;
+            var len = CmdInput.SelectionLength;
+            var t = CmdInput.Text ?? "";
+            CmdInput.Text = t.Substring(0, start) + oneLine + t.Substring(start + len);
+            CmdInput.CaretIndex = start + oneLine.Length;
+            CmdInput.Focus();
+            return true;
+        }
+
+        // 2) 命令板多行 Editor
+        if (Cmds.Visibility == Visibility.Visible
+            && (Cmds.IsKeyboardFocusWithin || Cmds.Editor.IsKeyboardFocusWithin || Cmds.Editor.IsFocused))
+        {
+            var ed = Cmds.Editor;
+            var start = ed.SelectionStart;
+            var len = ed.SelectionLength;
+            var t = ed.Text ?? "";
+            ed.Text = t.Substring(0, start) + clip + t.Substring(start + len);
+            ed.CaretIndex = start + clip.Length;
+            ed.Focus();
+            return true;
+        }
+        return false;
+    }
+
+    private void MenuToolRun(string cmd, string label)
+    {
+        // 只跑工具结果窗；不强制打开下载浮窗，避免和终端抢 airspace。
+        _ = ToolsFlyout.RunAsync(label, cmd);
+    }
+
+    private UI.KeyManagerWindow? _keyManager;
+    private UI.FingerprintManagerWindow? _fingerprintManager;
+
+    /// <summary>密钥管理（菜单 文件 → 密钥管理…）。「用于此主机」会把私钥路径写回当前会话的主机。</summary>
+    private void OpenKeyManager()
+    {
+        _keyManager ??= new UI.KeyManagerWindow
+        {
+            OnUseKey = path =>
+            {
+                if (ActiveSession?.SourceHost is not { } h) { SetStatus("已选密钥 " + path); return; }
+                var entry = _hosts.FirstOrDefault(x => x.Id == h.Id);
+                if (entry == null) return;
+                entry.KeyPath = path;
+                h.KeyPath = path;
+                PersistHosts();
+                RefreshHostViews();
+                SetStatus($"已把密钥设为 {h.Display} 的登录私钥");
+            },
+        };
+        Log.Info("打开密钥管理", "ui");
+        _keyManager.Show(this);
+    }
+
+    /// <summary>主机指纹管理（汉堡 / 文件 → 主机指纹管理…）。</summary>
+    private void OpenFingerprintManager()
+    {
+        _fingerprintManager ??= new UI.FingerprintManagerWindow();
+        Log.Info("打开主机指纹管理", "ui");
+        _fingerprintManager.Show(this);
+    }
+
+
+    private void OpenSettings()
+    {
+        var win = new Window
+        {
+            Background = (System.Windows.Media.Brush)Application.Current.Resources["BrushBg"],
+            Foreground = (System.Windows.Media.Brush)Application.Current.Resources["BrushText"],
+            Title = "设置", Width = 360, MinWidth = 300, MinHeight = 280,
+            SizeToContent = SizeToContent.Manual, Height = 420, Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.CanResizeWithGrip, ShowInTaskbar = false,
+        };
+        var sp = new StackPanel { Margin = new Thickness(14) };
+        sp.Children.Add(new TextBlock { Text = "主题", Margin = new Thickness(0, 0, 0, 4) });
+        var combo = new ComboBox();
+        var kinds = ThemeManager.AllKinds;
+        foreach (var k in kinds) combo.Items.Add(ThemeManager.Display(k));
+        combo.SelectedIndex = Array.IndexOf(kinds, ThemeManager.Current);
+        sp.Children.Add(combo);
+
+        // 终端配色方案（32 套 + 别名，Terminal/TermSchemes.cs）。
+        sp.Children.Add(new TextBlock { Text = "终端配色", Margin = new Thickness(0, 12, 0, 4) });
+        var schemeCombo = new ComboBox { MaxDropDownHeight = 320 };
+        foreach (var s in Terminal.TermSchemes.All) schemeCombo.Items.Add(s.Name);
+        var currentIndex = Terminal.TermSchemes.All.ToList().FindIndex(s => s.Id == Terminal.TermSchemeStore.CurrentId);
+        schemeCombo.SelectedIndex = currentIndex >= 0 ? currentIndex : 0;
+        sp.Children.Add(schemeCombo);
+
+        // 自定义高亮/普通文字颜色：留空(=跟随主题)是默认值，改了才覆盖（对齐 mac 设置页）
+        sp.Children.Add(new TextBlock { Text = "高亮文字颜色（#rrggbb，留空=跟随主题）", Margin = new Thickness(0, 12, 0, 4) });
+        var hlBox = new TextBox { Text = HighlightColors.HighlightHex };
+        sp.Children.Add(hlBox);
+        sp.Children.Add(new TextBlock { Text = "普通文字颜色（#rrggbb，留空=跟随主题）", Margin = new Thickness(0, 8, 0, 4) });
+        var plainBox = new TextBox { Text = HighlightColors.PlainHex };
+        sp.Children.Add(plainBox);
+        var hlChk = new CheckBox { Content = "终端语义高亮", IsChecked = TerminalSession.HighlightEnabled, Margin = new Thickness(0, 10, 0, 0) };
+        sp.Children.Add(hlChk);
+
+        var btnRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 14, 0, 0),
+        };
+        var cancelBtn = new Button
+        {
+            Content = "取消", Width = 80, Margin = new Thickness(0, 0, 8, 0), IsCancel = true,
+        };
+        cancelBtn.Click += (_, _) => win.Close();
+        var doneBtn = new Button { Content = "完成", Width = 80, IsDefault = true };
+        doneBtn.Click += (_, _) =>
+        {
+            // 选浅色系的任意一套 → ApplyKind 内部会把它记为"我的浅色"，
+            // 之后顶栏按钮只在 深色 ⇄ 它 之间切（不轮播）。
+            var wantKind = kinds[Math.Max(0, combo.SelectedIndex)];
+            if (wantKind != ThemeManager.Current)
+            {
+                ThemeManager.ApplyKind(wantKind);
+                AfterThemeChanged();
+            }
+            var chosen = Terminal.TermSchemes.All[schemeCombo.SelectedIndex];
+            if (chosen.Id != Terminal.TermSchemeStore.CurrentId)
+            {
+                Log.Info("切换终端配色 → " + chosen.Name, "ui");
+                Terminal.TermSchemeStore.SetCurrent(chosen.Id);
+            }
+            TerminalSession.HighlightEnabled = hlChk.IsChecked == true;
+            HighlightColors.Set(hlBox.Text, plainBox.Text);
+            win.Close();
+        };
+        btnRow.Children.Add(cancelBtn);
+        btnRow.Children.Add(doneBtn);
+        sp.Children.Add(btnRow);
+        win.Content = sp;
+        win.ShowInTaskbar = false;
+        win.ShowDialog();
+    }
+
+    // =====================================================================
+    // 导入 / 导出备份包（bundle v1，对齐 mac exportHosts/importHosts；菜单 + 备份窗口 共用）
+    // =====================================================================
+
+    /// <summary>当前配置打包（密码不入包：HostEntry 本身就不含密码，对齐 mac currentBundle）。</summary>
+    private Store.BackupBundle CurrentBundle()
+    {
+        // 导出用户实际存储的快捷命令（quick-commands.json），而非内置占位列表。
+        var quick = Cmds.CommandStore.Commands;
+        var settings = new Dictionary<string, string>
+        {
+            ["theme"] = ThemeManager.Current.ToString().ToLowerInvariant(),
+            ["colorScheme"] = Terminal.TermSchemeStore.CurrentId,
+            ["termBgOverride"] = Terminal.TermBackgroundStore.Override,
+        };
+        return Store.BackupBundle.Make(_hosts.ToList(), quick, settings);
+    }
+
+    /// <summary>导出本地备份包（bundle v1）。</summary>
+    private void ExportHosts()
+    {
+        var dlg = new SaveFileDialog { FileName = "nexshell-backup.json", Filter = "JSON (*.json)|*.json" };
+        if (dlg.ShowDialog(this) != true) return;
+        try
+        {
+            File.WriteAllText(dlg.FileName, CurrentBundle().Encode());
+            Log.Info("导出备份包 → " + dlg.FileName, "backup");
+            MessageBox.Show(this, "导出完成: " + dlg.FileName, "NexShell");
+        }
+        catch (Exception ex) { MessageBox.Show(this, "导出失败: " + ex.Message, "NexShell", MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+
+    /// <summary>导入本地备份包（bundle v1；也兼容老的纯 [HostEntry] 数组格式）。</summary>
+    private void ImportHosts()
+    {
+        var dlg = new OpenFileDialog { Filter = "NexShell 备份包 (*.json)|*.json" };
+        if (dlg.ShowDialog(this) != true) return;
+        try { ApplyBundleJson(File.ReadAllText(dlg.FileName), Path.GetFileName(dlg.FileName)); }
+        catch (Exception ex) { MessageBox.Show(this, "导入失败: " + ex.Message, "NexShell", MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+
+    /// <summary>把 v1 备份包应用到本地。主机和命令均按 ID 合并；密码不在包内，需重新输入。</summary>
+    private (int hosts, int commands) ApplyBundle(Store.BackupBundle bundle)
+    {
+        foreach (var h in bundle.Hosts) HostStore.Upsert(h);
+        _hosts.Clear();
+        foreach (var h in HostStore.Load()) _hosts.Add(h);
+        RefreshHostViews();
+
+        var commands = Cmds.CommandStore.MergeFromBackup(bundle.QuickCommands);
+        Cmds.Reload();
+        ApplyBundleSettings(bundle.Settings);
+        return (bundle.Hosts.Count, commands);
+    }
+
+    /// <summary>恢复备份包已声明的 UI 设置；未知或无效值安全忽略，以兼容旧备份。</summary>
+    private static void ApplyBundleSettings(Dictionary<string, string>? settings)
+    {
+        if (settings == null) return;
+
+        if (settings.TryGetValue("theme", out var theme)
+            && Enum.TryParse<ThemeManager.Kind>(theme, true, out var themeKind))
+            ThemeManager.ApplyKind(themeKind);
+        if (settings.TryGetValue("colorScheme", out var scheme))
+            Terminal.TermSchemeStore.SetCurrent(scheme);
+        if (settings.TryGetValue("termBgOverride", out var background))
+            Terminal.TermBackgroundStore.Set(background);
+    }
+
+    /// <summary>把备份包 JSON 应用到本地；先按 v1 bundle 解析，失败再退回旧的纯主机数组格式。</summary>
+    private void ApplyBundleJson(string json, string source)
+    {
+        try
+        {
+            var b = Store.BackupBundle.Decode(json);
+            var applied = ApplyBundle(b);
+            Log.Info($"导入备份包 {source}：主机 {applied.hosts} / 快捷命令 {applied.commands}", "backup");
+            MessageBox.Show(this, $"主机 {applied.hosts} 台，快捷命令 {applied.commands} 条\n（密码不在备份包内，需重新输入）", "导入完成");
+            return;
+        }
+        catch (Exception bundleEx)
+        {
+            try
+            {
+                var list = JsonSerializer.Deserialize<List<HostEntry>>(json);
+                if (list == null || list.Count == 0) throw new Exception("空文件");
+                foreach (var h in list) HostStore.Upsert(h);
+                _hosts.Clear();
+                foreach (var h in HostStore.Load()) _hosts.Add(h);
+                RefreshHostViews();
+                MessageBox.Show(this, $"已导入/更新 {list.Count} 台主机", "导入完成");
+            }
+            catch
+            {
+                MessageBox.Show(this, "导入失败: 不是 NexShell 备份包 (" + bundleEx.Message + ")", "NexShell",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+    }
+
+    private void OpenBackupWindow()
+    {
+        var win = new BackupWindow(_backupEnabled) { Owner = this };
+        win.OnExport = ExportHosts;
+        win.OnImport = ImportHosts;
+        win.OnConfigureWebDav = WebdavConfigure;
+        if (win.ShowDialog() == true)
+        {
+            if (Store.BackupSettingsStore.TrySave(win.Enabled, out var err))
+            {
+                _backupEnabled = win.Enabled;
+                SetStatus("备份启用配置已保存");
+                Log.Info($"备份启用配置已保存：{string.Join(",", _backupEnabled.OrderBy(x => x))}", "backup");
+            }
+            else MessageBox.Show(this, "备份启用配置保存失败，原设置未改动：" + err, "NexShell", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    /// <summary>S2：云端同步菜单的门禁——只有用户显式启用并保存了对应 provider 才执行备份。</summary>
+    private bool IsBackupEnabled(string provider, out string message)
+    {
+        if (_backupEnabled.Contains(provider)) { message = ""; return true; }
+        message = $"「{provider}」备份未启用。请先在「云端同步 → 备份选项配置…」勾选并保存。";
+        Log.Warn($"已阻止未启用的 {provider} 备份操作", "backup");
+        return false;
+    }
+
+    // =====================================================================
+    // WebDAV 备份：配置 + 上传 / 恢复（对齐 mac webdavConfigure/webdavPush/webdavPull）
+    // =====================================================================
+    private void WebdavConfigure()
+    {
+        var cur = Store.WebDavBackup.Load() ?? new Store.WebDavBackup.Config();
+        var win = new Window
+        {
+
+            Background = (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["BrushBg"],
+            Foreground = (System.Windows.Media.Brush)System.Windows.Application.Current.Resources["BrushText"],
+            Title = "WebDAV 备份", Width = 420, SizeToContent = SizeToContent.Height, Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize
+        };
+        var sp = new StackPanel { Margin = new Thickness(14) };
+        sp.Children.Add(new TextBlock
+        {
+            Text = "填写完整文件 URL 与应用密码（如坚果云 https://dav.jianguoyun.com/dav/nexshell/backup.json）",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10)
+        });
+        sp.Children.Add(new TextBlock { Text = "URL" });
+        var urlBox = new TextBox { Text = cur.Url, Margin = new Thickness(0, 2, 0, 8) };
+        sp.Children.Add(urlBox);
+        sp.Children.Add(new TextBlock { Text = "用户名" });
+        var userBox = new TextBox { Text = cur.Username, Margin = new Thickness(0, 2, 0, 8) };
+        sp.Children.Add(userBox);
+        sp.Children.Add(new TextBlock { Text = "应用密码" });
+        var passBox = new PasswordBox { Password = cur.Password, Margin = new Thickness(0, 2, 0, 8) };
+        sp.Children.Add(passBox);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+        var save = new Button { Content = "保存", Width = 72, Margin = new Thickness(0, 0, 8, 0), IsDefault = true };
+        var cancel = new Button { Content = "取消", Width = 72, IsCancel = true };
+        save.Click += (_, _) =>
+        {
+            if (!Store.WebDavBackup.TrySave(new Store.WebDavBackup.Config
+                {
+                    Url = urlBox.Text.Trim(), Username = userBox.Text.Trim(), Password = passBox.Password
+                }, out var err))
+            {
+                MessageBox.Show(win, $"WebDAV 配置或凭据保存失败：{err}", "NexShell", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            win.DialogResult = true;
+        };
+        row.Children.Add(save); row.Children.Add(cancel);
+        sp.Children.Add(row);
+        win.Content = sp;
+        if (win.ShowDialog() == true) MessageBox.Show(this, "已保存，接下来可用「上传到 WebDAV / 从 WebDAV 恢复」", "NexShell");
+    }
+
+    private async Task WebdavPush()
+    {
+        if (!IsBackupEnabled("webdav", out var gateMessage))
+        { MessageBox.Show(this, gateMessage, "备份未启用", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        var c = Store.WebDavBackup.Load();
+        if (c is not { Url.Length: > 0 }) { WebdavConfigure(); return; }
+        var err = await Store.WebDavBackup.Push(c, CurrentBundle());
+        if (err != null) MessageBox.Show(this, "上传失败: " + err, "NexShell", MessageBoxButton.OK, MessageBoxImage.Warning);
+        else MessageBox.Show(this, "备份已推送到 WebDAV", "上传完成");
+    }
+
+    private async Task WebdavPull()
+    {
+        if (!IsBackupEnabled("webdav", out var gateMessage))
+        { MessageBox.Show(this, gateMessage, "备份未启用", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+        var c = Store.WebDavBackup.Load();
+        if (c is not { Url.Length: > 0 }) { WebdavConfigure(); return; }
+        var (bundle, err) = await Store.WebDavBackup.Pull(c);
+        if (bundle == null) { MessageBox.Show(this, "下载失败: " + err, "NexShell", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+        var applied = ApplyBundle(bundle);
+        Log.Info($"从 WebDAV 恢复：主机 {applied.hosts} / 快捷命令 {applied.commands}", "backup");
+        MessageBox.Show(this, $"主机 {applied.hosts} 台，快捷命令 {applied.commands} 条\n（备份时间 {bundle.ExportedAt}；密码不在备份包内）", "恢复完成");
+    }
+
+    // =====================================================================
+    // 收尾
+    // =====================================================================
+    private void SetStatus(string s) => StatusText.Text = s;
+
+    private void OnClosed(object? sender, EventArgs e)
+    {
+        if (_sysInfoWin != null) { try { _sysInfoWin.Close(); } catch { } }
+        if (_connMgrWin != null) { try { _connMgrWin.Close(); } catch { } }
+        _monitorTimer.Stop();
+        try { Sftp.Cleanup(); } catch { }
+        foreach (var obj in Sessions.Items)
+            if (obj is TabItem { Tag: TerminalSession s })
+                try { s.Dispose(); } catch { }
+    }
+
+    // ── Windows 窗口控制（右侧 — □ ✕，与 mac 左侧红绿灯相反，注意别照搬 mac 顺序）──
+    private void WinMinimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void WinMaximize_Click(object sender, RoutedEventArgs e)
+    {
+        WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        UpdateMaxButtonGlyph();
+    }
+
+    private void WinClose_Click(object sender, RoutedEventArgs e) => Close();
+
+    /// <summary>最大化/还原图标切换（Segoe MDL2：E922 最大化 / E923 还原）。</summary>
+    private void UpdateMaxButtonGlyph()
+    {
+        if (MaxBtn != null)
+            MaxBtn.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
+    }
+}

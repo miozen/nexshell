@@ -1,0 +1,9 @@
+# Generated build and IDE output
+/win/**/bin/
+/win/**/obj/
+/win/publish/
+/win/dist/
+/.vs/
+*.user
+*.suo
+.DS_Store

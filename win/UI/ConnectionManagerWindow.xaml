@@ -1,0 +1,40 @@
+<Window x:Class="NexShell.UI.ConnectionManagerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="连接管理器"
+        Width="360" Height="320"
+        MinWidth="280" MinHeight="220"
+        Tag="NoAutoResize"
+        ResizeMode="CanResizeWithGrip"
+        WindowStyle="ToolWindow"
+        Background="{DynamicResource BrushBg}"
+        Foreground="{DynamicResource BrushText}"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        KeyDown="Window_KeyDown">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- 标题行：窄宽时按钮可换行，严禁与列表重叠 -->
+        <DockPanel Grid.Row="0" Margin="0,0,0,12" LastChildFill="True">
+            <Button DockPanel.Dock="Right" Content="关闭" Style="{StaticResource PillButton}"
+                    FontSize="11" Padding="10,3" Click="Close_Click"/>
+            <Button DockPanel.Dock="Right" Content="＋主机" Tag="Primary" Style="{StaticResource PillButton}"
+                    FontSize="11" Padding="10,3" Margin="0,0,6,0" Click="New_Click"/>
+            <Button DockPanel.Dock="Right" Content="＋分组" Style="{StaticResource PillButton}"
+                    FontSize="11" Padding="10,3" Margin="0,0,6,0" Click="NewGroup_Click"/>
+            <TextBlock Text="连接管理器" FontSize="13" FontWeight="SemiBold"
+                       Foreground="{DynamicResource BrushText}" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+
+        <!-- ScrollViewer：内容溢出时显示垂直滑块 -->
+        <ScrollViewer Grid.Row="1"
+                      VerticalScrollBarVisibility="Visible"
+                      HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="ListPanel"/>
+        </ScrollViewer>
+    </Grid>
+</Window>

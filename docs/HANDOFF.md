@@ -1,0 +1,33 @@
+# 开发接力状态
+
+- **Last Updated**: 2026-12-15（P1 切片与阶段收尾完成；项目已全量改名 NexShell，并迁移推送到新仓库 `miozen/nexshell`）
+- **Current Branch**: `dev`（跟踪新 `origin/dev`，本地与远端同步；旧仓库 `pixshell` 仅保留 fetch，push 已禁用）
+- **Working Tree**: **CLEAN**（所有变更已提交并推送；构建产物与 `.workbuddy-ai/` 不进 Git）
+- **Current Phase**: **S0 清理、S1 数据安全、S2 UI 闭环、S3 回退与监控完成；P1 阶段收尾与 NexShell 品牌/仓库迁移完成，等待人工 GUI 冒烟反馈**。
+- **Current Task**: 按新仓库 `miozen/nexshell` 的既有分支流程推进；后续任何推送只允许到新 `origin`，绝不推送旧 `pixshell`。
+- **Last Completed（品牌与仓库迁移，提交 `6662391`）**:
+  - tracked 文件名与内容全量替换 `PixShell/pixshell/PIXSHELL` → `NexShell/nexshell/NEXSHELL`，覆盖命名空间、程序集/测试工程、配置目录 `%APPDATA%\NexShell`、DPAPI entropy、日志名、README、文档、CI 产物与 Inno Setup 脚本；按用户选择**不迁移旧 PixShell 配置与凭据**；
+  - 重命名 `win/NexShell.csproj`、`win/tests/NexShell.Tests.csproj`、`win/installer/NexShell.iss`、`docs/assets/nexshell-banner.svg`、`docs/assets/nexshell-title.svg`；
+  - 修复 `.github/workflows/build.yml` 的 `workflow_dispatch:/n` 拼写；CI 仍保持原分支逻辑（`main` push/PR/tag/手动触发，Windows job + tag release），且仅保留 Windows；
+  - 远端切换：旧 `origin` 改名为 `pixshell` 并禁用 push，新 `origin = ssh://git@ssh.github.com:443/miozen/nexshell.git`；已推送 `main`（`df26bfc` 发布基线）与 `dev`（当前 `d9ad9f0`），并验证新仓库两条分支引用；两分支沿用原仓库既有分叉（`git rev-list --left-right --count main...dev` = `2 74`，非简单领先关系）。
+- **Last Completed（README 与逐构建版本，提交 `7dcc972`）**: 两个 README 精简为自用项目说明；源码保留基线 `0.2.0`，CI 按 `github.run_number` 生成 `0.2.0.<n>` 并注入程序集、安装包与产物名；`win/build.ps1` 支持 `-BuildVersion`，移除了已删除的 `webssh.html` 资源检查。
+- **Last Completed（P1 阶段收尾，提交 `0bcc9fb`）**: 最新构建、全量回归、程序启动与测试文件准备已完成，详见清单第八至十节。
+- **Last Completed（S3 回退与监控，提交 `f0a6d90`）**: 新增 `OpenSshFallbackPolicy` 与 `NetworkInterfaceSelection`；补齐私钥格式/算法不兼容的 OpenSSH 回退，保持代理拒绝与 `known_hosts` 校验；切签保留仍可用网卡；新增 8 个测试 case。
+- **Last Completed（S2 UI 闭环，提交 `128e2c7`）**: `HostEntryFields.Apply` 统一回填全部可编辑字段；`BackupSettingsStore` 落盘与 WebDAV 启用门禁；未接入 provider 禁用勾选/配置。
+- **Last Completed（S1 数据安全，提交 `469f2a0`）**: 连接生命周期代次闸门、损坏 JSON 全量覆写闸门、明文凭据迁移与备份脱敏、编辑器写回取消、远端临时文件清理、Proc 短读与三后端对等、SCP 取消、探测 Dispose、SFTP 异步观测全覆盖。
+- **Last Completed（S0 清理，提交 `8b3ca9c`）**: 移除 macOS、AI/Agent/CLI/MCP/WebSSH/headless 与历史遗留文件，CI/文档/版本检查收敛为 Windows 单端。
+- **Validation Performed（改名后）**:
+  - `dotnet build win/NexShell.csproj -c Release`：`Release / net10.0-windows` **0 错误 / 0 警告**；
+  - `dotnet test win/tests/NexShell.Tests.csproj -c Release`：**114/114 通过**（0 失败、0 跳过）；
+  - `bash scripts/check-product-version.sh` 通过；`git diff --check` / `git diff --cached --check` 通过；`git grep -i pixshell` 在 tracked 文件中无匹配；
+  - 最新可执行文件 `D:\20_Projects\pixshell\win\bin\Release\net10.0-windows\NexShell.exe`（2026-12-15 08:50:31，198144 字节）已启动，主窗口 `NexShell — native (Windows)` 响应正常；未使用旧 `publish` 目录程序；
+  - `git ls-remote --heads origin` 确认新仓库存在 `refs/heads/dev`（`6662391`）与 `refs/heads/main`（`df26bfc`）。
+- **Validation Pending / Environment-Limited**:
+  - `Environment-Limited`：实时 `sshd`/代理/旧算法协议回环自动化集成（本机及 WSL Ubuntu 未安装 Docker / `openssh-server`）；
+  - `Pending`：S1（2 项）、S2（2 项）、S3（2 项）共 6 项人工 GUI 冒烟；`.exe` Inno Setup 安装包（`ISCC.exe` 未安装）与正式 `dev → main` 发布批准；
+  - 行为提示：WebDAV 上传/恢复需先在备份选项中启用保存；非 FIDO2 回退仅在有私钥、无代理且系统装有 `ssh.exe` 时触发；旧 `%APPDATA%\PixShell` 数据不会被 NexShell 读取。
+- **Known Issues / Blockers**:
+  - 本机未安装 `docker`、Windows/WSL `sshd`、`gh` CLI 与 `ISCC.exe`；实时协议回环与安装包 CI 仍需云端或环境支持；
+  - 新仓库 `main` 保留旧发布基线 `df26bfc`，所有 P1 与改名提交在 `dev` 上，符合 `main` 受保护、`dev` 集成分支的既有逻辑。
+- **Exact Next Action**: 等待用户按 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第八至十节完成 6 项人工 GUI 冒烟并反馈结果；通过后再由用户决定是否手动触发新仓库 CI 或启动 `dev → main` 发布门禁。后续所有 Git 推送仅允许到 `origin`（`miozen/nexshell`）。
+- **Cross-machine Ready**: **YES**（`main` 与 `dev` 已推送到新仓库；其它电脑可 fetch `origin` 后从 `dev` 继续）。
