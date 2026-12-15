@@ -12,9 +12,11 @@ NexShell 新仓库已完成干净起步：`main` 与 `dev` 同步，工作树仅
 
 - 全仓库对齐 NexShell：文件名、命名空间、配置目录、日志、CI 产物、安装包与 README 均为新名称
 - 新仓库 `miozen/nexshell` 以单一根提交开始，无 macOS 与旧项目历史
-- 逐构建版本号：源码基线 `0.2.0`，CI 按 `github.run_number` 生成 `0.2.0.<n>`
+- 逐构建版本号：源码基线 `0.2.0`（major.minor `0.2`），CI 按 `github.run_number` 生成三段 `0.2.<n>`；UI 从程序集版本动态读取
+- 监控口径统一：负载/CPU/内存与系统信息对齐，进程 TOP 双采样按 CPU 增量排序
+- 产物 setup-only：CI 与本地打包不再生成 zip；Inno Setup 换 NexShell 独立 AppId，避免复用旧 PixShell 安装目录
 - P1 修复：连接生命周期、损坏 JSON 闸门、凭据迁移、编辑器写回、传输安全、三后端对等、备份门禁、OpenSSH 回退、监控网卡保留
-- 本地验证：Release 构建 0 错误 / 0 警告，xUnit 114/114
+- 本地验证：Release 构建 0 错误 / 0 警告，xUnit 114/114，脚本 `dash -n` 通过，三段版本 publish 注入验证通过
 
 ## Remaining
 

@@ -9,18 +9,26 @@ namespace NexShell.UI;
 /// </summary>
 public static class MonitorScript
 {
-    private const string RawMonitorCommand = @"export LC_ALL=C
+    // Raw string literal (C# 11): shell/awk 引号原样书写，无需 verbatim 的双写转义。
+    // 结束三引号必须顶格（列 0），否则其内容缩进会带入每条命令导致 dash 报错。
+    private const string RawMonitorCommand = """
+export LC_ALL=C
 echo ===mon===
-awk '{printf ""uptime=%dd%dh%dm\n"",$1/86400,($1%86400)/3600,($1%3600)/60}' /proc/uptime 2>/dev/null
-echo ""load=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null | tr ' ' ',')""
-awk '/^cpu /{i=$5;t=0;for(x=2;x<=NF;x++)t+=$x; printf ""cpu_idle=%d\ncpu_total=%d\n"",i,t; if(t>0)printf ""cpu=%.0f\n"",100-i*100/t; else print ""cpu=0""}' /proc/stat 2>/dev/null
-free -m 2>/dev/null | awk '/^Mem:/{if($2>0)printf ""mem=%.0f|%.1fG/%.1fG\n"",$3*100/$2,$3/1024,$2/1024}'
-free -m 2>/dev/null | awk '/^Swap:/{if($2>0)printf ""swap=%.0f|%.1fG/%.1fG\n"",$3*100/$2,$3/1024,$2/1024; else printf ""swap=0|0/0\n""}'
-printf ""disks=""; df -h 2>/dev/null | awk '$1 ~ /^\/dev/{printf ""%s|%s|%s;"",$6,$4,$2}'; echo
-printf ""procs=""; ps aux 2>/dev/null | sed 1d | sort -rk4 | awk 'NR<=5{c=$11; sub(/.*\//,"""",c); printf ""%dM|%s|%s;"",$6/1024,$3,c}'; echo
-printf ""netifs=""; cat /proc/net/dev 2>/dev/null | tr ':' ' ' | awk 'NR>2 && $1!=""lo""{printf ""%s,"",$1}'; echo
-cat /proc/net/dev 2>/dev/null | tr ':' ' ' | awk 'NR>2 && $1!=""lo"" && $1 !~ /^(docker|veth|br-)/{print ""netif=""$1; print ""netrx=""$2; print ""nettx=""$10; print ""netval=""$2+$10; exit}'
-";
+awk '{printf "uptime=%dd%dh%dm\n",$1/86400,($1%86400)/3600,($1%3600)/60}' /proc/uptime 2>/dev/null
+echo "load=$(awk '{print $1","$2","$3}' /proc/loadavg 2>/dev/null)"
+S1=$(awk '/^cpu /{t=0;for(x=2;x<=NF;x++)t+=$x; print $5, t}' /proc/stat 2>/dev/null)
+P1=$(ps -eo pid=,etimes=,time=,rss=,comm= 2>/dev/null)
+sleep 1
+S2=$(awk '/^cpu /{t=0;for(x=2;x<=NF;x++)t+=$x; print $5, t}' /proc/stat 2>/dev/null)
+P2=$(ps -eo pid=,etimes=,time=,rss=,comm= 2>/dev/null)
+echo "$S1 $S2" | awk '{di=$3-$1; dt=$4-$2; if(dt>0) printf "cpu_busy=%.1f\n", 100-di*100/dt; else print "cpu_busy=0"}'
+awk '/MemTotal:/{t=$2} /MemAvailable:/{a=$2} /MemFree:/{f=$2} /Buffers:/{b=$2} /Cached:/{c=$2} /SReclaimable:/{s=$2} END{if(t>0){if(a<=0)a=f+b+c+s; u=t-a; if(u<0)u=0; printf "mem=%.0f|%.1fG/%.1fG\n",u*100/t,u/1024,t/1024}else print "mem=0|0.0G/0.0G"}' /proc/meminfo 2>/dev/null
+free -m 2>/dev/null | awk '/^Swap:/{if($2>0)printf "swap=%.0f|%.1fG/%.1fG\n",$3*100/$2,$3/1024,$2/1024; else printf "swap=0|0/0\n"}'
+printf "disks="; df -h 2>/dev/null | awk '$1 ~ /^\/dev/{printf "%s|%s|%s;",$6,$4,$2}'; echo
+printf "procs="; { printf "%s\n" "$P1"; echo ===split===; printf "%s\n" "$P2"; } | awk 'function secs(v,  z,n){if(v ~ /-/){split(v,z,"-"); return z[1]*86400+secs(z[2])} n=split(v,z,":"); if(n==3)return z[1]*3600+z[2]*60+z[3]; if(n==2)return z[1]*60+z[2]; return v+0} $0=="===split==="{phase=1;next} !phase{a[$1]=$2","$3","$4","$5","$6","$7","$8","$9","$10","$11","$12;next} {split(a[$1],p,","); if(p[1]=="") next; cmd=$5; sub(/.*\//,"",cmd); et=$2-p[1]; cs=secs($3); ps=secs(p[2]); cpu=et>0?(cs-ps)*100/et:0; if(cpu<0)cpu=0; if(cpu>999)cpu=999; printf "%dM|%.0f%%|%s;",$4/1024,cpu,cmd}' | sort -t'|' -k2,2nr | head -5; echo
+printf "netifs="; cat /proc/net/dev 2>/dev/null | tr ':' ' ' | awk 'NR>2 && $1!="lo"{printf "%s,",$1}'; echo
+cat /proc/net/dev 2>/dev/null | tr ':' ' ' | awk 'NR>2 && $1!="lo" && $1 !~ /^(docker|veth|br-)/{print "netif="$1; print "netrx="$2; print "nettx="$10; print "netval="$2+$10; exit}'
+""";
 
     /// <summary>强制 LF 行尾：Windows 源码 CRLF 经 SSH 发给 Debian dash (/bin/sh) 时，\r 会导致命令/重定向失败。</summary>
     public static string NormalizeLineEndings(string script) =>

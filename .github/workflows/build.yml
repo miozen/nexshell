@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   # ─────────────────────────────────────────────
-  # Windows: self-contained publish → zip + Inno
+  # Windows: self-contained publish → Inno setup.exe
   # ─────────────────────────────────────────────
   windows:
     name: Windows win-x64
@@ -36,21 +36,23 @@ jobs:
           set -euo pipefail
           RAW=$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' NexShell.csproj)
           [[ "$RAW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          MAJOR_MINOR="${RAW%.*}"
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             [[ "$GITHUB_REF_NAME" == "windows-v$RAW" || "$GITHUB_REF_NAME" == "v$RAW" ]] || { echo 'Tag and Windows source version differ' >&2; exit 1; }
           fi
           echo "version=$RAW" >> "$GITHUB_OUTPUT"
-          echo "Resolved base version: $RAW"
+          echo "major_minor=$MAJOR_MINOR" >> "$GITHUB_OUTPUT"
+          echo "Resolved base version: $RAW (major.minor $MAJOR_MINOR)"
 
       - name: Resolve build version
         id: buildver
         shell: bash
         env:
-          BASE_VERSION: ${{ steps.ver.outputs.version }}
+          MAJOR_MINOR: ${{ steps.ver.outputs.major_minor }}
         run: |
           set -euo pipefail
-          BUILD_VERSION="$BASE_VERSION.${GITHUB_RUN_NUMBER}"
-          [[ -n "$BASE_VERSION" && -n "$GITHUB_RUN_NUMBER" ]] || { echo 'Missing base version or run number' >&2; exit 1; }
+          BUILD_VERSION="$MAJOR_MINOR.${GITHUB_RUN_NUMBER}"
+          [[ -n "$MAJOR_MINOR" && -n "$GITHUB_RUN_NUMBER" ]] || { echo 'Missing base version or run number' >&2; exit 1; }
           echo "version=$BUILD_VERSION" >> "$GITHUB_OUTPUT"
           echo "Build version: $BUILD_VERSION"
 
@@ -111,21 +113,6 @@ jobs:
             if (!(Test-Path $file)) { throw "Missing packaged asset: $file" }
           }
           Write-Host '[OK] publish/win-x64 complete'
-
-      - name: Zip publish output
-        shell: pwsh
-        env:
-          VERSION: ${{ steps.buildver.outputs.version }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $outDir = Join-Path (Get-Location) 'dist\artifacts'
-          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-          $zip = Join-Path $outDir "NexShell-$env:VERSION-win-x64.zip"
-          if (Test-Path $zip) { Remove-Item $zip -Force }
-          Compress-Archive -Path (Join-Path (Get-Location) 'publish\win-x64\*') `
-            -DestinationPath $zip -CompressionLevel Optimal
-          if (!(Test-Path $zip)) { throw "Zip missing: $zip" }
-          Get-Item $zip | Format-List FullName, Length
 
       - name: Install Inno Setup 6
         shell: pwsh
@@ -204,9 +191,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NexShell-${{ steps.buildver.outputs.version }}-win-x64
-          path: |
-            win/dist/artifacts/NexShell-${{ steps.buildver.outputs.version }}-win-x64.zip
-            win/dist/artifacts/NexShell-${{ steps.buildver.outputs.version }}-win-x64-setup.exe
+          path: win/dist/artifacts/NexShell-${{ steps.buildver.outputs.version }}-win-x64-setup.exe
           if-no-files-found: error
 
   # ─────────────────────────────────────────────
@@ -243,12 +228,14 @@ jobs:
           RAW="${GITHUB_REF_NAME}"
           RAW="${GITHUB_REF_NAME#windows-v}"
           RAW="${RAW#v}"
+          MAJOR_MINOR="${RAW%.*}"
+          [[ "$RAW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid tag version' >&2; exit 1; }
           PLATFORM=windows
           echo "version=$RAW" >> "$GITHUB_OUTPUT"
-          echo "build_version=$RAW.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "build_version=$MAJOR_MINOR.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "platform=$PLATFORM" >> "$GITHUB_OUTPUT"
           echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release base $RAW, build $RAW.${GITHUB_RUN_NUMBER} (tag ${GITHUB_REF_NAME})"
+          echo "Resolved release base $RAW, build $MAJOR_MINOR.${GITHUB_RUN_NUMBER} (tag ${GITHUB_REF_NAME})"
 
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
@@ -265,7 +252,7 @@ jobs:
           mkdir -p staged
           find release-assets -type f | sort
           # merge-multiple flattens files into release-assets/
-          files=("NexShell-${VER}-win-x64.zip" "NexShell-${VER}-win-x64-setup.exe")
+          files=("NexShell-${VER}-win-x64-setup.exe")
           for f in "${files[@]}"
           do
             src=$(find release-assets -type f -name "$f" | head -n1)

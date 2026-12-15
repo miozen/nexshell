@@ -1,16 +1,18 @@
 # 开发接力状态
 
-- **Last Updated**: 2026-12-15（NexShell 新仓库干净起步；初始根提交 `990caf6`）
+- **Last Updated**: 2026-12-15（监控口径统一、三段递增版本、setup-only 产物、独立 AppId 修复完成）
 - **Current Branch**: `dev` 与 `main` 同步指向同一 NexShell 状态（当前提交以 `git log -1` 为准）
 - **Working Tree**: **CLEAN**（构建产物与 `.workbuddy-ai/` 不进 Git）
 - **Repository**: `origin = ssh://git@ssh.github.com:443/miozen/nexshell.git`；旧仓库仅保留 fetch，push 已禁用
 - **Project**: Windows-only 自用 SSH / SFTP 客户端；macOS、AI/Agent/CLI/MCP/WebSSH 与旧项目品牌历史均不在当前树中
-- **Version**: 源码基线 `0.2.0`；CI 每次构建生成 `0.2.0.<github.run_number>`，注入程序集、安装包与产物名；本地 `win/build.ps1 -BuildVersion` 可覆盖
+- **Version**: 源码基线 `0.2.0`（major.minor `0.2`）；CI 每次构建生成三段版本 `0.2.<github.run_number>`，注入程序集、安装包与产物名；UI 从程序集版本动态读取显示；本地 `win/build.ps1 -BuildVersion` 可覆盖
 - **Validation Performed**:
   - `dotnet build win/NexShell.csproj -c Release`：0 错误 / 0 警告
   - `dotnet test win/tests/NexShell.Tests.csproj -c Release`：114/114 通过
   - `bash scripts/check-product-version.sh` 通过；全仓库 tracked 文件无旧品牌字符串；新仓库无 `mac/` 与 macOS CI
-  - MSBuild 版本注入已验证：`0.2.0.991` 写入程序集版本
+  - MSBuild 三段版本注入已验证：`0.2.43` 写入程序集，`ProductVersion=0.2.43`、`FileVersion=0.2.43`
+  - 监控脚本经 `dash -n` 语法检查与实跑：load 用 awk 三值、CPU 用 `cpu_busy` 1 秒差分、内存用 `MemAvailable`、进程 TOP 双采样按 CPU 增量排序（差分逻辑样本验证 worker/daemon 100%、init 0%）
+  - 产物改为 setup-only：CI 删除 zip 步骤与上传，`package-win.ps1` 不再生成 zip，Inno Setup 换 NexShell 独立 AppId
 - **Validation Pending / Environment-Limited**:
   - 6 项人工 GUI 冒烟（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第八至十节）
   - 实时 `sshd` / 代理 / 旧算法协议回环：`Environment-Limited`（本机与 WSL 无 Docker / `openssh-server`）

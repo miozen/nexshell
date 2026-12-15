@@ -36,8 +36,18 @@ public partial class MainWindow : Window
 {
     private readonly ObservableCollection<HostEntry> _hosts = new();
     private string _htmlPath = "";
-    /// <summary>与 csproj / mac CFBundleShortVersionString 对齐的展示与更新比较版本。</summary>
-    public const string AppVersion = "0.2.0";
+    /// <summary>
+    /// 展示与更新比较版本：读取实际程序集版本前三段（major.minor.patch）。
+    /// CI 每次构建注入 0.2.&lt;run_number&gt;，本地无注入时为 csproj 基线 0.2.0。
+    /// 不再硬编码，避免界面停在 0.2.0 而安装包/文件版本已递增。
+    /// </summary>
+    public static string AppVersion { get; } = ReadAppVersion();
+
+    private static string ReadAppVersion()
+    {
+        var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+        return v is null ? "0.2.0" : $"{v.Major}.{v.Minor}.{v.Build}";
+    }
 
     private bool _sideCollapsed;
     private double _sidebarWidth = UiStore.Load().SidebarWidth;

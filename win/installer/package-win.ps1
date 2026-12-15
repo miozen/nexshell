@@ -33,10 +33,14 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     throw 'Version is empty.'
 }
 $sourceVersion = ([xml](Get-Content -Raw (Join-Path $winRoot 'NexShell.csproj'))).Project.PropertyGroup.Version | Select-Object -First 1
+$majorMinor = ($sourceVersion -split '\.')[0..1] -join '.'
+# 三段递增版本（CI 用 major.minor.<run_number>），也兼容旧的 base / base.<build> 形态。
 $validShape = $Version -match '^\d+\.\d+\.\d+(\.\d+)?$'
-$validBase = $Version -eq $sourceVersion -or $Version.StartsWith("$sourceVersion.", [System.StringComparison]::Ordinal)
+$validBase = $Version -eq $sourceVersion `
+    -or $Version.StartsWith("$sourceVersion.", [System.StringComparison]::Ordinal) `
+    -or $Version.StartsWith("$majorMinor.", [System.StringComparison]::Ordinal)
 if (-not $validShape -or -not $validBase) {
-    throw "Package version $Version is not a base/build version of $sourceVersion."
+    throw "Package version $Version is not a build version of $majorMinor.x (base $sourceVersion)."
 }
 
 $archLabel = 'x64'
@@ -50,24 +54,8 @@ if (-not (Test-Path -LiteralPath $exe)) {
 
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 
-$zipName = "NexShell-$Version-win-$archLabel.zip"
-$zipPath = Join-Path $OutputDir $zipName
-if (Test-Path -LiteralPath $zipPath) {
-    Remove-Item -LiteralPath $zipPath -Force
-}
-
-Write-Host "[INFO] Creating zip: $zipPath"
-# Compress-Archive paths are relative content names from the publish root
-Push-Location $PublishDir
-try {
-    Compress-Archive -Path * -DestinationPath $zipPath -CompressionLevel Optimal -Force
-} finally {
-    Pop-Location
-}
-if (-not (Test-Path -LiteralPath $zipPath)) {
-    throw "Failed to create zip: $zipPath"
-}
-Write-Host "[OK] Zip: $zipPath"
+# 仅产出 setup.exe：不再生成 zip 包。
+$zipPath = $null
 
 $setupPath = $null
 if (-not $SkipInstaller) {
@@ -95,7 +83,6 @@ if (-not $SkipInstaller) {
         throw @'
 Inno Setup compiler (ISCC.exe) not found.
 Install Inno Setup 6, or set INNO_SETUP_ISCC / pass -InnoSetupCompiler.
-Fallback: zip artifact is still produced; setup.exe requires ISCC.
 '@
     }
 
@@ -138,7 +125,7 @@ Fallback: zip artifact is still produced; setup.exe requires ISCC.
     }
     Write-Host "[OK] Setup: $setupPath"
 } else {
-    Write-Host '[INFO] SkipInstaller set; only zip produced.'
+    Write-Host '[INFO] SkipInstaller set; no artifact produced.'
 }
 
 Write-Host '[OK] Windows packaging complete.'

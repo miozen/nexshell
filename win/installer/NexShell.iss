@@ -29,7 +29,8 @@
 #endif
 
 #ifndef MyAppId
-  #define MyAppId "{{A7C3E9F1-2B4D-4F68-9C1A-8E0D5B6A4C21}"
+  ; NexShell 独立升级身份：不同于 PixShell 的旧 AppId，避免安装包复用旧产品目录/开始菜单项。
+  #define MyAppId "{{C4E8B1D7-5F2A-4E93-9B6C-1D0A7E3F58B2}"
 #endif
 
 #ifndef PublishDir

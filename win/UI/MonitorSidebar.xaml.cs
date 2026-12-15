@@ -151,9 +151,15 @@ public partial class MonitorSidebar : UserControl
         var ld = m.GetValueOrDefault("load", "-");
         if (ld != _lastLoad) { LoadValue.Text = ld; _lastLoad = ld; }
 
-        // CPU：优先客户端 jiffies 差分（无 sleep 1）；回落旧 cpu= 字段
+        // CPU：优先远端固定 1 秒差分口径（cpu_busy，与系统信息一致）；回落旧客户端 jiffies 差分
         double cpuPct;
-        if (long.TryParse(m.GetValueOrDefault("cpu_idle"), out var idle)
+        if (double.TryParse(m.GetValueOrDefault("cpu_busy"), out var busy)
+            && busy >= 0 && busy <= 100)
+        {
+            cpuPct = busy;
+            _cpuIdlePrev = _cpuTotalPrev = -1;
+        }
+        else if (long.TryParse(m.GetValueOrDefault("cpu_idle"), out var idle)
             && long.TryParse(m.GetValueOrDefault("cpu_total"), out var total)
             && total > 0)
         {

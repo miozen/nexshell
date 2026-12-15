@@ -53,18 +53,6 @@ jobs:
         run: |
           ./installer/package-win.ps1 -Version '${{ steps.ver.outputs.version }}' -Runtime win-x64 -PublishDir (Join-Path (Get-Location) 'publish/win-x64') -OutputDir (Join-Path (Get-Location) 'dist/artifacts') -InnoSetupCompiler $env:INNO_SETUP_ISCC
 
-      - name: Publish zip
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.ver.outputs.version }}
-          name: NexShell ${{ steps.ver.outputs.version }}
-          draft: false
-          prerelease: false
-          fail_on_unmatched_files: false
-          files: win/dist/artifacts/NexShell-${{ steps.ver.outputs.version }}-win-x64.zip
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Publish setup
         uses: softprops/action-gh-release@v2
         with:

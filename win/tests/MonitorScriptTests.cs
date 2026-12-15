@@ -29,13 +29,12 @@ public class MonitorScriptTests
     [Fact]
     public void ParseMonitor_ParsesMetricsWithCrLfOrLf()
     {
-        var sample = "===mon===\r\nuptime=3d4h5m\r\nload=0.12,0.10,0.09\r\ncpu_idle=900\ncpu_total=1000\nmem=45|1.8G/4.0G\n";
+        var sample = "===mon===\r\nuptime=3d4h5m\r\nload=0.12,0.10,0.09\r\ncpu_busy=12.0\nmem=45|1.8G/4.0G\n";
         var parsed = MonitorScript.ParseMonitor(sample);
 
         Assert.Equal("3d4h5m", parsed["uptime"]);
         Assert.Equal("0.12,0.10,0.09", parsed["load"]);
-        Assert.Equal("900", parsed["cpu_idle"]);
-        Assert.Equal("1000", parsed["cpu_total"]);
+        Assert.Equal("12.0", parsed["cpu_busy"]);
         Assert.Equal("45|1.8G/4.0G", parsed["mem"]);
     }
 
@@ -67,7 +66,7 @@ public class MonitorScriptTests
 
         var parsed = MonitorScript.ParseMonitor(stdout);
         Assert.True(parsed.ContainsKey("uptime"));
-        Assert.True(parsed.ContainsKey("cpu_idle"));
-        Assert.True(parsed.ContainsKey("cpu_total"));
+        Assert.True(parsed.ContainsKey("cpu_busy"));
+        Assert.False(string.IsNullOrWhiteSpace(parsed.GetValueOrDefault("load")));
     }
 }
