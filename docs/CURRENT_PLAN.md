@@ -11,7 +11,7 @@ NexShell 新仓库已完成干净起步：`main` 与 `dev` 同步，工作树仅
 ## Completed
 
 - 全仓库对齐 NexShell：文件名、命名空间、配置目录、日志、CI 产物、安装包与 README 均为新名称
-- 新仓库 `miozen/nexshell` 以单一根提交开始，无 macOS 与旧 PixShell 历史
+- 新仓库 `miozen/nexshell` 以单一根提交开始，无 macOS 与旧项目历史
 - 逐构建版本号：源码基线 `0.2.0`，CI 按 `github.run_number` 生成 `0.2.0.<n>`
 - P1 修复：连接生命周期、损坏 JSON 闸门、凭据迁移、编辑器写回、传输安全、三后端对等、备份门禁、OpenSSH 回退、监控网卡保留
 - 本地验证：Release 构建 0 错误 / 0 警告，xUnit 114/114
@@ -27,7 +27,7 @@ NexShell 新仓库已完成干净起步：`main` 与 `dev` 同步，工作树仅
 - `dotnet build win/NexShell.csproj -c Release`
 - `dotnet test win/tests/NexShell.Tests.csproj -c Release`
 - `bash scripts/check-product-version.sh`
-- `git grep -i pixshell` 无匹配；新仓库无 `mac/` 与 macOS CI
+- 全仓库无旧品牌字符串匹配；新仓库无 `mac/` 与 macOS CI
 
 ## Next Action
 

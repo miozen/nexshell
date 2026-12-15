@@ -8,10 +8,10 @@
 ## 阶段构建与环境产物记录（R1）
 
 - **当前阶段**：**R1 阶段（`R1-1`、`R1-2`、`R1-3`）编码、单元测试、隔离本地/WSL 集成验证与最新 Release 发布已完成**
-- **最新构建产物**：`Release / net10.0-windows / win-x64`（self-contained），完整路径 `D:\20_Projects\pixshell\win\publish\win-x64\NexShell.exe`（构建时间 `2026/11/26 09:58:17`，`0` 错误；其后仅新增测试与文档，未改动生产源码）
+- **最新构建产物**：`Release / net10.0-windows / win-x64`（self-contained），完整路径 `win\publish\win-x64\NexShell.exe`（构建时间 `2026/11/26 09:58:17`，`0` 错误；其后仅新增测试与文档，未改动生产源码）
 - **自动化回归入口**：
   - 单元测试 + 本地归档集成：`win/build.ps1 -Action test -Configuration Release`（`46/46` 通过，`0` 失败，`0` 跳过，`0` 编译警告）
-  - 隔离环境集成脚本：[Invoke-IsolatedIntegrationTests.ps1](file:///d:/20_Projects/pixshell/win/tests/Invoke-IsolatedIntegrationTests.ps1)（含环境探测、`NexShell.Tests` 全量及 WSL2 Ubuntu GNU `tar` / POSIX `chmod` / `ls -la` 隔离检查）
+  - 隔离环境集成脚本：[Invoke-IsolatedIntegrationTests.ps1](../win/tests/Invoke-IsolatedIntegrationTests.ps1)（含环境探测、`NexShell.Tests` 全量及 WSL2 Ubuntu GNU `tar` / POSIX `chmod` / `ls -la` 隔离检查）
 - **本机隔离 SSH/SFTP/SCP 服务端评估结论**：本机未安装 Docker CLI、Windows OpenSSH Server（`sshd.exe` + `sftp-server.exe`）或 WSL `Ubuntu` `openssh-server`（`/usr/sbin/sshd` + `/usr/lib/openssh/sftp-server`）；WSL `Ubuntu` 具备 `/usr/bin/tar`、`/usr/bin/ssh-keygen`、`/usr/bin/python3`。按协议不擅自安装系统级服务端软件，真实协议守护进程集成测试明确标记为 `Environment-Limited`。
 
 ---
@@ -38,7 +38,7 @@
 | 追溯编号 | 关联缺陷 | 隔离环境与验证内容 | 执行方式 / 依赖 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
 | **R1-M4 / R1-M8** | `WIN-BUG-003A`, `WIN-BUG-015B` | 调用真实 Windows `tar.exe` 验证 `SftpTransfer.PackLocalAsync` / `ExtractLocalAsync` 对嵌套含空格目录、`.env` 点文件、缺少源文件报错传播，及 `MoveEntryWithCrossVolumeFallback` 跨卷落盘与清理 | `LocalArchiveIntegrationTests`（已并入 `win/tests/NexShell.Tests.csproj`，隔离 `%TEMP%` 目录自动清理，2/2 通过） | `Passed` |
-| **R1-M4 / R1-M5** | `WIN-BUG-003B`, `WIN-BUG-004A`, `WIN-BUG-004B` | 在 WSL2 `Ubuntu` 隔离 `/tmp/nexshell_itest_*`（非 root 用户 `mio`，退出自动 `rm -rf`）实测真实 GNU `tar` 分阶段解压：冲突跳过 `SKIP:existing.txt`、`.env`/`..weird`/含空格文件名迁移、`chmod 555` 只读目录 `mv` 返回非零 `rc=1` 与 `MV_ERR:`、真实 `LC_ALL=C ls -la` 含 `0600`/含空格软链接与 `chmod 000` 不可读目录报错 | [Invoke-IsolatedIntegrationTests.ps1](file:///d:/20_Projects/pixshell/win/tests/Invoke-IsolatedIntegrationTests.ps1)（第 3 节实时通过） | `Passed` |
+| **R1-M4 / R1-M5** | `WIN-BUG-003B`, `WIN-BUG-004A`, `WIN-BUG-004B` | 在 WSL2 `Ubuntu` 隔离 `/tmp/nexshell_itest_*`（非 root 用户 `mio`，退出自动 `rm -rf`）实测真实 GNU `tar` 分阶段解压：冲突跳过 `SKIP:existing.txt`、`.env`/`..weird`/含空格文件名迁移、`chmod 555` 只读目录 `mv` 返回非零 `rc=1` 与 `MV_ERR:`、真实 `LC_ALL=C ls -la` 含 `0600`/含空格软链接与 `chmod 000` 不可读目录报错 | [Invoke-IsolatedIntegrationTests.ps1](../win/tests/Invoke-IsolatedIntegrationTests.ps1)（第 3 节实时通过） | `Passed` |
 | **R1-M2 / R1-M4 / R1-M5 / R1-M6** | `WIN-BUG-001A/C`, `003A/B`, `004A/B`, `009A`, `015A` | `SSH.NET` SFTP v3/v4+、Proc SFTP、SCP 回退端到端真实回环连接（直传覆盖、真实 `chmod`/`stat` 特殊位 `4755`/`2755`/`0600`、打包上传/取消及 Dropbear/OpenWrt SCP 解析） | 需要 Docker、Windows OpenSSH Server 或 WSL `openssh-server`（`/usr/sbin/sshd` + `/usr/lib/openssh/sftp-server`） | `Environment-Limited`（本机均未安装，未执行，**未标记通过**；保留在清单待环境就绪或人工烟测补齐） |
 | **R1-M7** | `WIN-BUG-011B` | 双 Windows 进程同时写入真实 DPAPI `CredentialStore` 与 `%APPDATA%` JSON 配置的独立端到端测试进程 | 跨平台 `NexShell.Tests`（`net10.0`）未引用 Windows DPAPI；事务锁与损坏阻断已在 `LocalTransactionAndTargetTests` 覆盖，DPAPI 读写已在 R0.4 与 R1 GUI 冒烟覆盖 | `Not Run`（自动化独立双进程 DPAPI 未单列；单机并发逻辑已测） |
 
@@ -64,7 +64,7 @@
 
 ## 四、R2 阶段验收清单（`SSH.NET` 升级、主机身份、凭据与代理安全）
 
-- **最新阶段构建（R2 完整发布）**：`Release / net10.0-windows / win-x64`（self-contained），完整路径 `D:\20_Projects\pixshell\win\publish\win-x64\NexShell.exe`（构建时间 `2026/11/26 15:53:25`，`0` 错误，xUnit **`58/58` 通过**）。
+- **最新阶段构建（R2 完整发布）**：`Release / net10.0-windows / win-x64`（self-contained），完整路径 `win\publish\win-x64\NexShell.exe`（构建时间 `2026/11/26 15:53:25`，`0` 错误，xUnit **`58/58` 通过**）。
 
 ### 4.1 R2 自动化单元测试项（12 项新增，xUnit `net10.0`）
 
@@ -95,7 +95,7 @@
 
 ## 五、R3 阶段验收清单（终端响应性、输出洪峰、高亮与断开生命周期）
 
-- **最新阶段构建（R3 完整发布）**：`Release / net10.0-windows / win-x64`（self-contained），完整路径 `D:\20_Projects\pixshell\win\publish\win-x64\NexShell.exe`（构建时间 `2026/11/26 16:06:26`，`0` 错误，xUnit **`62/62` 通过**）。
+- **最新阶段构建（R3 完整发布）**：`Release / net10.0-windows / win-x64`（self-contained），完整路径 `win\publish\win-x64\NexShell.exe`（构建时间 `2026/11/26 16:06:26`，`0` 错误，xUnit **`62/62` 通过**）。
 
 ### 5.1 R3 自动化单元测试项（4 项新增，xUnit `net10.0`）
 
@@ -123,7 +123,7 @@
 
 ## 六、R4 阶段验收清单（编辑器线程安全、SFTP 异步观测与名称防护）
 
-- **最新阶段构建（R4 完整发布）**：`Release / net10.0-windows / win-x64`（self-contained），完整路径 `D:\20_Projects\pixshell\win\publish\win-x64\NexShell.exe`（构建时间 `2026/11/26 16:16:11`，`0` 错误，xUnit **`72/72` 通过**）。
+- **最新阶段构建（R4 完整发布）**：`Release / net10.0-windows / win-x64`（self-contained），完整路径 `win\publish\win-x64\NexShell.exe`（构建时间 `2026/11/26 16:16:11`，`0` 错误，xUnit **`72/72` 通过**）。
 
 ### 6.1 R4 自动化单元测试项（10 项新增，xUnit `net10.0`）
 
@@ -144,8 +144,8 @@
 
 ## 七、R5 阶段总收尾与发布门禁状态
 
-- **最终构建产物**：`Release / net10.0-windows / win-x64`（self-contained），`0` 错误、**`0` 编译警告**，完整路径 `D:\20_Projects\pixshell\win\publish\win-x64\NexShell.exe`（`2026/11/26 16:34:41`，`198144` 字节）。
-- **分发 ZIP 产物**：`D:\20_Projects\pixshell\win\dist\artifacts\NexShell-0.2.0-win-x64.zip`（`67,310,001` 字节）。
+- **最终构建产物**：`Release / net10.0-windows / win-x64`（self-contained），`0` 错误、**`0` 编译警告**，完整路径 `win\publish\win-x64\NexShell.exe`（`2026/11/26 16:34:41`，`198144` 字节）。
+- **分发 ZIP 产物**：`win\dist\artifacts\NexShell-0.2.0-win-x64.zip`（`67,310,001` 字节）。
 
 | 检查项 | 类别 | 验证内容 | 状态 |
 | :--- | :--- | :--- | :--- |
