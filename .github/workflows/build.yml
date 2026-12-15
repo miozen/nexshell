@@ -6,6 +6,7 @@ on:
     tags: [ 'windows-v*', 'v*' ]
   pull_request:
     branches: [ main ]
+  # dev 不自动触发；仅手动 workflow_dispatch 可选择 dev ref（沿用旧项目逻辑）。
   workflow_dispatch:
 permissions:
   contents: read
