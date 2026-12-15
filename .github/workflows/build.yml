@@ -50,6 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           BUILD_VERSION="$BASE_VERSION.${GITHUB_RUN_NUMBER}"
+          [[ -n "$BASE_VERSION" && -n "$GITHUB_RUN_NUMBER" ]] || { echo 'Missing base version or run number' >&2; exit 1; }
           echo "version=$BUILD_VERSION" >> "$GITHUB_OUTPUT"
           echo "Build version: $BUILD_VERSION"
 
@@ -81,6 +82,7 @@ jobs:
           -nologo
 
       - name: Publish self-contained win-x64
+        shell: pwsh
         env:
           BUILD_VERSION: ${{ steps.buildver.outputs.version }}
         run: >
@@ -89,9 +91,9 @@ jobs:
           -r win-x64
           --self-contained true
           -o publish/win-x64
-          -p:Version=$BUILD_VERSION
-          -p:AssemblyVersion=$BUILD_VERSION
-          -p:FileVersion=$BUILD_VERSION
+          -p:Version=$env:BUILD_VERSION
+          -p:AssemblyVersion=$env:BUILD_VERSION
+          -p:FileVersion=$env:BUILD_VERSION
           -v minimal
           -nologo
 
