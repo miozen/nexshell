@@ -94,6 +94,4 @@ public partial class ProxyWindow : Window
             Reload();
         }
     }
-
-    private void Close_Click(object sender, RoutedEventArgs e) => Close();
 }

@@ -40,12 +40,9 @@ public sealed class FingerprintManagerWindow
         exportBtn.Click += (_, _) => ExportFlow();
         var refBtn = new Button { Content = "刷新", Style = (Style)Application.Current.Resources["PillButton"], Margin = new Thickness(0, 0, 6, 0) };
         refBtn.Click += (_, _) => Reload();
-        var closeBtn = new Button { Content = "关闭", Style = (Style)Application.Current.Resources["PillButton"] };
-        closeBtn.Click += (_, _) => _window!.Hide();
-
         var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         var btns = new StackPanel { Orientation = Orientation.Horizontal };
-        btns.Children.Add(importBtn); btns.Children.Add(exportBtn); btns.Children.Add(refBtn); btns.Children.Add(closeBtn);
+        btns.Children.Add(importBtn); btns.Children.Add(exportBtn); btns.Children.Add(refBtn);
         DockPanel.SetDock(btns, Dock.Right);
         head.Children.Add(btns);
         head.Children.Add(new TextBlock

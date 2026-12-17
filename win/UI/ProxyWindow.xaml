@@ -14,7 +14,6 @@
 
         <DockPanel Grid.Row="0" Margin="0,0,0,12">
             <TextBlock Text="代理管理" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource BrushText}"/>
-            <Button DockPanel.Dock="Right" Content="关闭" Style="{StaticResource PillButton}" Click="Close_Click"/>
             <Button DockPanel.Dock="Right" Content="＋新建代理" Tag="Primary" Style="{StaticResource PillButton}"
                     Margin="0,0,8,0" Click="New_Click"/>
         </DockPanel>

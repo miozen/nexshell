@@ -46,12 +46,9 @@ public sealed class KeyManagerWindow
         genBtn.Click += (_, _) => GenerateFlow();
         var refBtn = new Button { Content = L10n.T("keys.refresh"), Style = (Style)Application.Current.Resources["PillButton"], Margin = new Thickness(0, 0, 6, 0) };
         refBtn.Click += (_, _) => Reload();
-        var closeBtn = new Button { Content = L10n.T("common.close"), Style = (Style)Application.Current.Resources["PillButton"] };
-        closeBtn.Click += (_, _) => _window!.Hide();
-
         var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         var btns = new StackPanel { Orientation = Orientation.Horizontal };
-        btns.Children.Add(genBtn); btns.Children.Add(refBtn); btns.Children.Add(closeBtn);
+        btns.Children.Add(genBtn); btns.Children.Add(refBtn);
         DockPanel.SetDock(btns, Dock.Right);
         head.Children.Add(btns);
         head.Children.Add(new TextBlock

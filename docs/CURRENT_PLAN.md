@@ -2,7 +2,7 @@
 
 ## Current Phase
 
-NexShell 新仓库已完成干净起步，工作树仅含 Windows 端；P1 数据安全、UI 闭环、回退与监控修复均已包含，首次发布 `v0.2.1` 已完成。`dev` 已包含连接管理器 UX 改造与 S4 会话健康修复，正在推进 S5/S6 UI 清理，暂不合并 `main` 以免触发 `0.2.2`；等待人工 GUI 冒烟反馈。
+NexShell 新仓库已完成干净起步，工作树仅含 Windows 端；P1 数据安全、UI 闭环、回退与监控修复均已包含，首次发布 `v0.2.1` 已完成。`dev` 已包含连接管理器 UX 改造、S4 会话健康修复与 S5 重复关闭按钮清理，正在推进 S6 布局/占位清理，暂不合并 `main` 以免触发 `0.2.2`；等待人工 GUI 冒烟反馈。
 
 ## Goal
 
@@ -16,6 +16,7 @@ NexShell 新仓库已完成干净起步，工作树仅含 Windows 端；P1 数�
 - 语义递增发布流程（D-019）：源码维护稳定版本由 CI 写回为 `0.2.1`，后续发布时 CI patch+1 并写回/打 tag/发 Release；新增 build-test.yml 手动测试构建；UI 从程序集版本动态读取
 - 连接管理器 UX：分组改为可编辑下拉（选现有分组 / 输入新分组，空值归「默认」），移除「＋分组」按钮；新增/编辑主机保持连接管理器打开并在保存后 Reload；清空最近连接历史增加二次确认
 - S4 会话健康与静默失败：SSH/OpenSSH 失联主动同步 UI 断开状态；`ExecAsync` 失败/空结果写日志并返回明确错误；命令框失败不再清空/记历史；`TerminalSerialWriter` 上报写失败；进程管理 fallback 修正
+- S5 重复关闭按钮清理：连接管理器/系统信息/代理管理/密钥管理/指纹管理移除内容区「关闭」，保留原生 `✕` + `Esc`；主窗口/编辑器/工具浮窗保留必要内部关闭
 - 监控口径统一：负载/CPU/内存与系统信息对齐，进程 TOP 双采样按 CPU 增量排序
 - 产物 setup-only：CI 与本地打包不再生成 zip；Inno Setup 换 NexShell 独立 AppId，避免复用旧 PixShell 安装目录
 - P1 修复：连接生命周期、损坏 JSON 闸门、凭据迁移、编辑器写回、传输安全、三后端对等、备份门禁、OpenSSH 回退、监控网卡保留
@@ -25,7 +26,6 @@ NexShell 新仓库已完成干净起步，工作树仅含 Windows 端；P1 数�
 
 - 6 项人工 GUI 冒烟（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第八至十节）
 - 新增 3 项连接管理器 UX 人工冒烟（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第十一节）
-- S5：删除 5 处与原生标题栏重复的内容区关闭按钮（连接管理器/系统信息/代理管理/密钥管理/指纹管理）
 - S6：设置窗口自适应高度；删除禁用补全项、未接入 provider 卡片、汉堡菜单重复入口与死 API
 - 实时 `sshd` / 代理 / 旧算法回环：`Environment-Limited`
 - 下次发版（`0.2.2`）：S4-S6 验收后由用户确认把 `dev` 合并到 `main`，CI 自动发布
@@ -39,4 +39,4 @@ NexShell 新仓库已完成干净起步，工作树仅含 Windows 端；P1 数�
 
 ## Next Action
 
-继续实施 S5（重复关闭按钮）与 S6（布局/占位清理）；随后做人工 GUI 冒烟，用户确认后把 `dev` 合并到 `main` 触发 `0.2.2` 发布。后续推送仅到 `origin`（`miozen/nexshell`），旧仓库 push 保持禁用。
+继续实施 S6（布局/占位清理）；随后做人工 GUI 冒烟，用户确认后把 `dev` 合并到 `main` 触发 `0.2.2` 发布。后续推送仅到 `origin`（`miozen/nexshell`），旧仓库 push 保持禁用。

@@ -16,7 +16,6 @@ public partial class ConnectionManagerWindow : Window
     public Action? OnNew { get; set; }
     public Action<HostEntry>? OnEdit { get; set; }
     public Action<HostEntry>? OnDelete { get; set; }
-    public Action? OnClose { get; set; }
     /// <summary>分组重命名：旧名 → 新名。</summary>
     public Action<string, string>? OnRenameGroup { get; set; }
     /// <summary>删除分组：组内主机移回"默认"，不删主机。</summary>
@@ -252,7 +251,6 @@ public partial class ConnectionManagerWindow : Window
     }
 
     private void New_Click(object sender, RoutedEventArgs e) => OnNew?.Invoke();
-    private void Close_Click(object sender, RoutedEventArgs e) { OnClose?.Invoke(); Close(); }
 
     private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
@@ -262,6 +260,6 @@ public partial class ConnectionManagerWindow : Window
 
     private void Window_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape) { OnClose?.Invoke(); Close(); }
+        if (e.Key == Key.Escape) Close();
     }
 }

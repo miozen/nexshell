@@ -19,8 +19,6 @@
 
         <!-- 标题行：窄宽时按钮可换行，严禁与列表重叠 -->
         <DockPanel Grid.Row="0" Margin="0,0,0,12" LastChildFill="True">
-            <Button DockPanel.Dock="Right" Content="关闭" Style="{StaticResource PillButton}"
-                    FontSize="11" Padding="10,3" Click="Close_Click"/>
             <Button DockPanel.Dock="Right" Content="＋主机" Tag="Primary" Style="{StaticResource PillButton}"
                     FontSize="11" Padding="10,3" Margin="0,0,6,0" Click="New_Click"/>
             <TextBlock Text="连接管理器" FontSize="13" FontWeight="SemiBold"
