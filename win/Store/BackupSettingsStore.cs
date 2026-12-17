@@ -15,7 +15,7 @@ public static class BackupSettingsStore
 {
     private const string FileName = "backup_settings.json";
 
-    /// <summary>当前真正实现自动/半自动同步的 provider；其余仅在 UI 中作为占位展示。</summary>
+    /// <summary>当前真正实现自动/半自动同步的 provider；UI 只展示这些已接入项。</summary>
     public static readonly string[] ImplementedProviders = { "local", "webdav" };
 
     /// <summary>全部展示过的 provider id，用于清理旧版本遗留的无效配置。</summary>

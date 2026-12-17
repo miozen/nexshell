@@ -1885,8 +1885,6 @@ public partial class MainWindow : Window
             };
             menu.Items.Add(item);
         }
-        menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "远端路径：按 Tab 补全", IsEnabled = false });
         menu.IsOpen = true;
     }
 
@@ -2098,12 +2096,6 @@ public partial class MainWindow : Window
         file.Items.Add(Item("连接", MenuConnect));
         file.Items.Add(Item("断开", MenuDisconnect));
         file.Items.Add(Item("重新连接", MenuReconnect));
-        file.Items.Add(new Separator());
-        file.Items.Add(Item("密钥管理…", OpenKeyManager));
-        file.Items.Add(Item("主机指纹管理…", OpenFingerprintManager));
-        file.Items.Add(new Separator());
-        file.Items.Add(Item("导入主机…", ImportHosts));
-        file.Items.Add(Item("导出主机…", ExportHosts));
         menu.Items.Add(file);
 
         var view = new MenuItem { Header = "查看" };
@@ -2539,8 +2531,8 @@ public partial class MainWindow : Window
         {
             Background = (System.Windows.Media.Brush)Application.Current.Resources["BrushBg"],
             Foreground = (System.Windows.Media.Brush)Application.Current.Resources["BrushText"],
-            Title = "设置", Width = 360, MinWidth = 300, MinHeight = 280,
-            SizeToContent = SizeToContent.Manual, Height = 420, Owner = this,
+            Title = "设置", Width = 360, MinWidth = 300,
+            SizeToContent = SizeToContent.Height, Owner = this,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ResizeMode = ResizeMode.CanResizeWithGrip, ShowInTaskbar = false,
         };

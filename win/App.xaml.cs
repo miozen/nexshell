@@ -135,23 +135,6 @@ public partial class App : Application
         }
     }
 
-    /// <summary>设置页/诊断可调：持久化偏好并提示重启生效。</summary>
-    public static void SaveRenderPreference(string mode /* auto|hardware|software */)
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(PrefPath)!);
-            File.WriteAllText(PrefPath, JsonSerializer.Serialize(new { mode }));
-            // 清崩溃标记，让用户手动选硬件时有机会再试
-            if (mode is "hardware" or "hw" or "auto")
-            {
-                try { if (File.Exists(CrashFlagPath)) File.Delete(CrashFlagPath); } catch { }
-            }
-            Log.Info($"渲染偏好已保存 mode={mode}（重启生效）", "ui");
-        }
-        catch (Exception ex) { Log.Warn("保存渲染偏好失败: " + ex.Message, "ui"); }
-    }
-
     private void OnDispatcherCrash(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         MarkCrashIfGpuRelated(e.Exception);

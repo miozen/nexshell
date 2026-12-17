@@ -8,8 +8,8 @@ using System.Windows.Media;
 namespace NexShell;
 
 /// <summary>
-/// 备份选项对话框（菜单「云端同步 → 备份选项配置…」）。对齐 mac UI/BackupPanel.swift：
-/// 默认全部关闭；7 个 provider 卡（名称+未配置徽章+说明+启用勾选+配置）；
+/// 备份选项对话框（菜单「云端同步 → 备份选项配置…」）：
+/// 默认全部关闭；仅显示已实现的 provider 卡（本地 / WebDAV）；
 /// 底部「导出本地包…/导入本地包…」+「取消/保存配置」。
 /// </summary>
 public partial class BackupWindow : Window
@@ -20,11 +20,6 @@ public partial class BackupWindow : Window
     {
         new("local",    "本地",        "导出/导入本机 JSON 备份包（hosts / 设置 / 快捷命令）", true),
         new("webdav",   "WebDAV",      "配置坚果云等 WebDAV 文件 URL 与应用密码，上传/恢复备份包", true),
-        new("github",   "GitHub",      "尚未接入 GitHub API / OAuth", false),
-        new("google",   "谷歌云盘",     "尚未接入 Google Drive API / OAuth", false),
-        new("onedrive", "微软 OneDrive","尚未接入 Microsoft Graph / OneDrive", false),
-        new("baidu",    "百度网盘",     "尚未接入百度网盘开放平台", false),
-        new("quark",    "夸克网盘",     "尚未接入夸克开放能力", false),
     };
 
     private readonly Dictionary<string, CheckBox> _checks = new();
