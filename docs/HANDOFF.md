@@ -1,7 +1,7 @@
 # 开发接力状态
 
-- **Last Updated**: 2026-12-17（S4 会话健康 + S5 重复关闭按钮清理 + S6 布局/占位清理完成）
-- **Current Branch**: `dev` 领先 `main`（首发基线 + UX 改动 + S4/S5/S6，暂不合并以免触发 `0.2.2` 发布）
+- **Last Updated**: 2026-12-17（S4/S5/S6 完成，人工 GUI 冒烟用户确认通过，S7 分组显示与内存单位修复完成）
+- **Current Branch**: `dev` 领先 `main`（首发基线 + UX 改动 + S4/S5/S6/S7，暂不合并以免触发 `0.2.2` 发布）
 - **Working Tree**: **CLEAN**（构建产物与 `.workbuddy-ai/` 不进 Git）
 - **Repository**: `origin = ssh://git@ssh.github.com:443/miozen/nexshell.git`；旧仓库仅保留 fetch，push 已禁用
 - **Project**: Windows-only 自用 SSH / SFTP 客户端；macOS、AI/Agent/CLI/MCP/WebSSH 与旧项目品牌历史均不在当前树中
@@ -19,10 +19,11 @@
   - S4 会话健康与静默失败修复后：`dotnet build -c Release` 0/0、`dotnet test -c Release` 115/115、`git diff --check` 通过
   - S5 移除重复关闭按钮后：`dotnet build -c Release` 0/0、`dotnet test -c Release` 115/115、`git diff --check` 通过
   - S6 布局/占位清理后：`dotnet build win/NexShell.csproj -c Release` 0 错误 / 0 警告；`dotnet test win/tests/NexShell.Tests.csproj -c Release` 115/115；`git diff --check` 与 `scripts/check-product-version.sh` 通过
+  - S7 分组显示与内存单位修复后：`dotnet build -c Release` 0/0；`dotnet test -c Release` 116/116；监控脚本 `bash -n` 通过，`awk` 样例输出 `607.0M/1.0G` 与 `560.0M/1.0G`；`git diff --check` 与版本一致性检查通过
 - **Validation Pending / Environment-Limited**:
-  - 6 项人工 GUI 冒烟（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第八至十节），以及第十一至十四节连接管理器 UX / S4 / S5 / S6 冒烟
+  - 人工 GUI 冒烟：**用户 2026-12-17 确认逐项检查暂未发现问题，全部视为通过**；后续新问题按新切片登记，不再保留长期待办（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第八至十五节）
   - 实时 `sshd` / 代理 / 旧算法协议回环：`Environment-Limited`（本机与 WSL 无 Docker / `openssh-server`）
   - 首次真实自动发布已完成：run 49487908833 success，tag `v0.2.1`，Release `NexShell 0.2.1` 含 `NexShell-0.2.1-win-x64-setup.exe`（51.3 MB）；防重入生效，未二次发布
-- **Behavior Notes**: WebDAV 上传/恢复需先在备份选项中启用保存；非 FIDO2 OpenSSH 回退要求有私钥、无代理且系统装有 `ssh.exe`；旧版配置目录数据不会被读取。发布只在 main 发生，dev 不要手动改版本号（避免合并冲突）。连接管理器的分组字段现在是可编辑下拉：可选现有分组、可直接输入新分组，空值统一归「默认」；新增/编辑主机不再关闭连接管理器，保存后自动 Reload；「＋分组」按钮已移除，改主机分组走编辑窗口；清空最近连接历史增加二次确认。代理管理模态（U-6）保持不变。S4 后：底层 SSH/OpenSSH 失联会主动同步会话为断开并记日志；`ExecAsync` 的失败/空结果不再静默，命令框只有真正入队/写入成功才清空并记历史；终端串行写入失败会回调上报；进程管理命令 fallback 已修正。S5 后：连接管理器、系统信息、代理管理、密钥管理、指纹管理均移除内容区「关闭」按钮，统一靠原生标题栏 `✕` / `Esc`；主窗口/编辑器/工具浮窗的内部关闭保留。S6 后：设置、主机编辑、代理编辑窗口改为按内容自适应高度，不再预留大片空白；命令建议移除永久禁用的 Tab 补全项；备份选项只显示本地与 WebDAV 两张已接入卡片；汉堡菜单的文件子菜单不再重复密钥/指纹/导入导出入口，导入导出统一留在「云端同步」；无调用方的 `SaveRenderPreference` 已删除；`.workbuddy-ai/` 已加入 `.gitignore`
-- **Exact Next Action**: 执行人工 GUI 冒烟（重点 S4-H1/H2、S5-C1、S6-L1/L2）；用户确认后把 `dev` 合并到 `main` 触发 `0.2.2` 发布
-- **Cross-machine Ready**: **YES**（新仓库已建立；`dev` 含连接管理器 UX 与 S4/S5/S6 改动，`main` 为已发布基线）
+- **Behavior Notes**: WebDAV 上传/恢复需先在备份选项中启用保存；非 FIDO2 OpenSSH 回退要求有私钥、无代理且系统装有 `ssh.exe`；旧版配置目录数据不会被读取。发布只在 main 发生，dev 不要手动改版本号（避免合并冲突）。连接管理器的分组字段现在是可编辑下拉：可选现有分组、可直接输入新分组，空值统一归「默认」；新增/编辑主机不再关闭连接管理器，保存后自动 Reload；「＋分组」按钮已移除，改主机分组走编辑窗口；清空最近连接历史增加二次确认。代理管理模态（U-6）保持不变。S4 后：底层 SSH/OpenSSH 失联会主动同步会话为断开并记日志；`ExecAsync` 的失败/空结果不再静默，命令框只有真正入队/写入成功才清空并记历史；终端串行写入失败会回调上报；进程管理命令 fallback 已修正。S5 后：连接管理器、系统信息、代理管理、密钥管理、指纹管理均移除内容区「关闭」按钮，统一靠原生标题栏 `✕` / `Esc`；主窗口/编辑器/工具浮窗的内部关闭保留。S6 后：设置、主机编辑、代理编辑窗口改为按内容自适应高度，不再预留大片空白；命令建议移除永久禁用的 Tab 补全项；备份选项只显示本地与 WebDAV 两张已接入卡片；汉堡菜单的文件子菜单不再重复密钥/指纹/导入导出入口，导入导出统一留在「云端同步」；无调用方的 `SaveRenderPreference` 已删除；`.workbuddy-ai/` 已加入 `.gitignore`。S7 后：主机编辑的可编辑分组框补齐 `PART_EditableTextBox` 暗色模板，打开编辑窗口即显示当前分组（空值显示「默认」），切换/输入分组后显示正确；实时监控内存与交换按 MB 阈值自适应，小于 1024 MB 显示 M，否则显示 G，不再出现 `597.1G/1G` 这类错误单位
+- **Exact Next Action**: 用户确认后把 `dev` 合并到 `main` 触发 `0.2.2` 发布；在此之前不改动 `main`，也不手动 bump 版本
+- **Cross-machine Ready**: **YES**（新仓库已建立；`dev` 含连接管理器 UX 与 S4/S5/S6/S7 改动，`main` 为已发布基线）

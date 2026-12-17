@@ -39,6 +39,18 @@ public class MonitorScriptTests
     }
 
     [Fact]
+    public void MonitorCommand_FormatsMemoryAndSwapWithAdaptiveUnits()
+    {
+        var cmd = MonitorScript.MonitorCommandFor(null);
+
+        Assert.Contains("function fmt(v)", cmd, StringComparison.Ordinal);
+        Assert.Contains("sprintf(\"%.1fG\",v/1024)", cmd, StringComparison.Ordinal);
+        Assert.Contains("sprintf(\"%.1fM\",v)", cmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("u/1024,t/1024", cmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("swap=%.0f|%.1fG/%.1fG", cmd, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MonitorCommandFor_ExecutesCleanlyOnPosixShell()
     {
         if (!OperatingSystem.IsLinux()) return;

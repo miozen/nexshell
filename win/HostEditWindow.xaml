@@ -11,6 +11,70 @@
         Background="{DynamicResource BrushBg}"
         ShowInTaskbar="False"
         Foreground="{DynamicResource BrushText}">
+    <Window.Resources>
+        <!-- 全局 ComboBox 模板只渲染 SelectionBoxItem，可编辑下拉会显示为空。
+             这里为分组字段单独补一个带 PART_EditableTextBox 的暗色模板。 -->
+        <Style x:Key="EditableGroupComboBoxStyle" TargetType="{x:Type ComboBox}"
+               BasedOn="{StaticResource {x:Type ComboBox}}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type ComboBox}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="22"/>
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="Bd" Grid.ColumnSpan="2"
+                                    Background="{DynamicResource BrushBg3}"
+                                    BorderBrush="{DynamicResource BrushBorder}"
+                                    BorderThickness="1"
+                                    CornerRadius="{DynamicResource RadiusSm}"/>
+                            <TextBox x:Name="PART_EditableTextBox" Grid.Column="0"
+                                     Margin="6,4,0,4" Padding="2,0"
+                                     BorderThickness="0" Background="Transparent"
+                                     Foreground="{DynamicResource BrushText}"
+                                     CaretBrush="{DynamicResource BrushText}"
+                                     HorizontalContentAlignment="Left"
+                                     VerticalContentAlignment="Center"
+                                     IsReadOnly="{Binding IsReadOnly, RelativeSource={RelativeSource TemplatedParent}}"/>
+                            <ToggleButton x:Name="ToggleButton" Grid.Column="1" Focusable="False"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                          ClickMode="Press">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="{x:Type ToggleButton}">
+                                        <Border Background="Transparent">
+                                            <Path HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                  Data="M0,0 L4,4 L8,0" Stroke="{DynamicResource BrushMuted}"
+                                                  StrokeThickness="1.5" Fill="Transparent"/>
+                                        </Border>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <Popup x:Name="Popup" Placement="Bottom"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
+                                <Border MinWidth="{TemplateBinding ActualWidth}"
+                                        MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                        Background="{DynamicResource BrushBg2}"
+                                        BorderBrush="{DynamicResource BrushBorderStrong}"
+                                        BorderThickness="1" CornerRadius="{DynamicResource RadiusSm}" Padding="2">
+                                    <ScrollViewer CanContentScroll="True">
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush"
+                                        Value="{DynamicResource BrushBorderStrong}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
     <Grid Margin="14">
         <Grid.RowDefinitions>
             <RowDefinition Height="*"/>
@@ -68,6 +132,7 @@
                        Foreground="{DynamicResource BrushMuted}"/>
             <!-- 可编辑下拉：既能选现有分组，也能直接输入新分组；空值一律归一化为「默认」。 -->
             <ComboBox Grid.Row="7" Grid.Column="1" Name="GroupBox"
+                      Style="{StaticResource EditableGroupComboBoxStyle}"
                       IsEditable="True" StaysOpenOnEdit="True" Text="默认" Margin="8,4,0,4"/>
 
             <TextBlock Grid.Row="8" Grid.Column="0" Text="系统" VerticalAlignment="Center" Margin="0,4"

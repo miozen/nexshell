@@ -95,6 +95,7 @@ public partial class HostEditWindow : Window
         var current = NormalizeGroup(Entry.Group);
         if (!GroupBox.Items.Cast<string>().Contains(current, StringComparer.Ordinal))
             GroupBox.Items.Add(current);
+        GroupBox.SelectedItem = current;
         GroupBox.Text = current;
     }
 
