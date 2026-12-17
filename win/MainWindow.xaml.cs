@@ -147,7 +147,12 @@ public partial class MainWindow : Window
         // 工具面板（宫格图标 flyout）。
         ToolsFlyout.SessionsProvider = BuildSessionTitles;
         ToolsFlyout.OnSelectSession = i => { if (i >= 0 && i < Sessions.Items.Count) Sessions.SelectedIndex = i; };
-        ToolsFlyout.OnExec = async cmd => ActiveSession != null ? await ActiveSession.ExecAsync(cmd) : "";
+        ToolsFlyout.OnExec = async cmd =>
+        {
+            var session = ActiveSession;
+            if (session is not { Connected: true }) return "执行失败: 无可用会话，请先连接主机";
+            return await session.ExecAsync(cmd);
+        };
         ToolsFlyout.OnPickDownloadDir = PickDownloadDir;
         ToolsFlyout.OnOpenDownloadDir = () => { try { Process.Start(new ProcessStartInfo(_downloadDir) { UseShellExecute = true }); } catch { } };
         // 工具面板走独立 Owner 窗口（ToolsPanel.Show/EnsureHost），不再藏 WebView2。
@@ -1062,8 +1067,8 @@ public partial class MainWindow : Window
         foreach (var id in targetIds)
         {
             var session = sessions.FirstOrDefault(s => s.SessionId == id);
-            if (session is { Connected: true })
-                session.SendText(text);
+            if (session is { Connected: true } && !session.SendText(text))
+                SetStatus($"命令未发送：{session.TabTitle} 会话连接不可用");
         }
     }
 
@@ -1604,7 +1609,13 @@ public partial class MainWindow : Window
         text = ResolveCommandParameters(text);
         if (text == null) return;
 
-        ActiveSession.SendText(text + "\r");
+        // 只有真正写入/入队成功才清空输入框并记历史；否则用户看到的是"发送成功但终端无响应"。
+        if (!ActiveSession.SendText(text + "\r"))
+        {
+            SetStatus("命令未发送：会话连接不可用");
+            System.Media.SystemSounds.Beep.Play();
+            return;
+        }
         _cmdHistory.Push(text);
         CmdInput.Text = "";
         CmdInput.Focus(); // 发送后焦点留在命令框（底栏 UX，对齐 mac sendCommandBox）

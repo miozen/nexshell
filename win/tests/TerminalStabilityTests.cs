@@ -127,4 +127,21 @@ public sealed class TerminalStabilityTests
         Assert.Equal(oversized, outOversized);
         Assert.True(sw.ElapsedMilliseconds < 200, $"Oversized line took {sw.ElapsedMilliseconds}ms");
     }
+
+    [Fact]
+    public async Task SerialWriterReportsWriteFailureInsteadOfSwallowingIt()
+    {
+        Exception? reported = null;
+        using var writer = new TerminalSerialWriter(
+            _ => throw new InvalidOperationException("broken pipe"),
+            (_, _) => { },
+            ex => reported = ex);
+
+        Assert.True(writer.EnqueueInput(Encoding.UTF8.GetBytes("cmd\r")));
+        for (var i = 0; i < 40 && reported == null; i++)
+            await Task.Delay(25);
+
+        Assert.NotNull(reported);
+        Assert.Contains("broken pipe", reported!.Message);
+    }
 }

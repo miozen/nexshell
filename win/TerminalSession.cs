@@ -168,6 +168,32 @@ public sealed class TerminalSession : IDisposable
 
     public bool Connected => _connected;
 
+    /// <summary>
+    /// 底层连接已不可用、但读泵尚未收尾时，主动把会话同步为断开。
+    /// 否则 UI 仍显示「已连接」，命令框会接受输入却写不进去，ExecAsync 也会静默返回空串。
+    /// </summary>
+    private void MarkSessionUnavailable(string reason)
+    {
+        bool notify;
+        lock (_lifecycle.SyncRoot)
+        {
+            if (!_connected) return;
+            _connected = false;
+            notify = true;
+        }
+        Log.Warn($"会话底层连接不可用（{reason}），已同步为断开", "ssh");
+        if (!notify) return;
+        try
+        {
+            View.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                SetStatus("连接已关闭");
+                try { ConnectedChanged?.Invoke(this, false); } catch { }
+            }));
+        }
+        catch { /* 窗口销毁时忽略 */ }
+    }
+
     /// <summary>远端 OSC 标题变化。标签头**不**订阅此事件（用 TabTitle）。</summary>
     public event Action<TerminalSession>? TitleChanged;
 
@@ -987,12 +1013,19 @@ public sealed class TerminalSession : IDisposable
         }
     }
 
-    private void WriteInput(string data)
+    /// <summary>把输入写入当前 shell；返回 false 表示未真正入队/写入，调用方不得当作发送成功。</summary>
+    private bool WriteInput(string data)
     {
-        if (!_connected || string.IsNullOrEmpty(data)) return;
+        if (!_connected || string.IsNullOrEmpty(data)) return false;
         var bytes = Encoding.UTF8.GetBytes(data);
-        if (_serialWriter != null && _serialWriter.EnqueueInput(bytes)) return;
+        if (_serialWriter != null)
+        {
+            if (_serialWriter.EnqueueInput(bytes)) return true;
+            MarkSessionUnavailable("终端输入队列已关闭");
+            return false;
+        }
         WriteRawInputBytes(bytes);
+        return _connected;
     }
 
     private void WriteRawInputBytes(byte[] bytes)
@@ -1004,7 +1037,7 @@ public sealed class TerminalSession : IDisposable
             if (_isLocal)
             {
                 var stdin = _localStdin;
-                if (stdin == null) return;
+                if (stdin == null) { MarkSessionUnavailable("本机 shell 输入流缺失"); return; }
                 stdin.Write(bytes, 0, bytes.Length);
                 stdin.Flush();
                 return;
@@ -1013,21 +1046,25 @@ public sealed class TerminalSession : IDisposable
             if (_isOpenSSH)
             {
                 var stdin = _ossStdin;
-                if (stdin == null) return;
+                if (stdin == null) { MarkSessionUnavailable("OpenSSH 输入流缺失"); return; }
                 stdin.Write(bytes, 0, bytes.Length);
                 stdin.Flush();
                 return;
             }
             var shell = _shell;
-            if (shell == null) return;
+            if (shell == null) { MarkSessionUnavailable("SSH shell 通道缺失"); return; }
             shell.Write(bytes, 0, bytes.Length);
             shell.Flush();
         }
-        catch { /* 断开时忽略 */ }
+        catch (Exception ex)
+        {
+            // 写入失败就是连接失活信号；不再静默吞掉，否则命令框会表现为无响应。
+            MarkSessionUnavailable("终端写入失败: " + ex.Message);
+        }
     }
 
-    /// <summary>命令板用：把一段文本发送到当前 shell（外部调用）。</summary>
-    public void SendText(string data) => WriteInput(data);
+    /// <summary>命令板用：把一段文本发送到当前 shell；返回是否真正入队/写入。</summary>
+    public bool SendText(string data) => WriteInput(data);
 
     /// <summary>
     /// 一次性远端命令执行（独立通道，不干扰交互式 PTY shell）：工具面板/监控侧栏/系统信息用。
@@ -1036,6 +1073,24 @@ public sealed class TerminalSession : IDisposable
     public async Task<string> ExecAsync(string command, TimeSpan? timeout = null)
     {
         var effectiveTimeout = timeout is { TotalMilliseconds: > 0 } ? timeout.Value : TimeSpan.FromSeconds(20);
+
+        // 静默空串是这次“命令无响应 + 系统信息采集失败”的根因之一：
+        // 失败/空结果必须留下日志，调用方才能区分“远端真没输出”和“会话已经坏了”。
+        string Finish(string? result)
+        {
+            var value = result ?? "";
+            if (value.Length == 0
+                || value.StartsWith("执行失败", StringComparison.Ordinal)
+                || value.StartsWith("执行超时", StringComparison.Ordinal)
+                || value.StartsWith("执行取消", StringComparison.Ordinal))
+            {
+                var snippet = command.Length > 80 ? command[..80] + "…" : command;
+                var preview = value.Length > 500 ? value[..500] + "…" : value;
+                Log.Warn($"Exec 异常结果 [{snippet}]: {preview}", "exec");
+            }
+            return value;
+        }
+
         // 本机会话：另起一次性 cmd /c，不干扰交互 shell。
         if (_isLocal)
         {
@@ -1055,18 +1110,18 @@ public sealed class TerminalSession : IDisposable
                         StandardErrorEncoding = Encoding.UTF8,
                     };
                     using var p = Process.Start(psi);
-                    if (p == null) return "";
+                    if (p == null) return Finish("");
                     using var cts = new CancellationTokenSource(effectiveTimeout);
                     using var reg = cts.Token.Register(() => { try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { } });
                     var stdout = p.StandardOutput.ReadToEnd();
                     var stderr = p.StandardError.ReadToEnd();
                     p.WaitForExit((int)effectiveTimeout.TotalMilliseconds);
-                    return string.IsNullOrEmpty(stdout) ? stderr : stdout;
+                    return Finish(string.IsNullOrEmpty(stdout) ? stderr : stdout);
                 });
             }
             catch (Exception ex)
             {
-                return "执行失败: " + ex.Message;
+                return Finish("执行失败: " + ex.Message);
             }
         }
         // FIDO2/OpenSSH 会话：另起一次性 ssh.exe 执行（-T 无 tty，跑完拿输出即退出），
@@ -1074,7 +1129,16 @@ public sealed class TerminalSession : IDisposable
         if (_isOpenSSH)
         {
             var sshExe = LocateOpenSSH();
-            if (sshExe == null) return "执行失败: 未找到系统 OpenSSH 客户端";
+            if (sshExe == null) return Finish("执行失败: 未找到系统 OpenSSH 客户端");
+            try
+            {
+                if (_ossProc is { HasExited: true })
+                {
+                    MarkSessionUnavailable("OpenSSH 进程已退出");
+                    return Finish("执行失败: SSH 连接已断开");
+                }
+            }
+            catch { /* HasExited 读取失败不阻断本次执行 */ }
             var sessionTokenOpenSsh = _sessionDisconnectCts?.Token ?? CancellationToken.None;
             using var callCtsOpenSsh = CancellationTokenSource.CreateLinkedTokenSource(sessionTokenOpenSsh);
             callCtsOpenSsh.CancelAfter(effectiveTimeout);
@@ -1107,22 +1171,27 @@ public sealed class TerminalSession : IDisposable
                     psi.ArgumentList.Add($"{_user}@{_host}");
                     psi.ArgumentList.Add(command);
                     using var p = Process.Start(psi);
-                    if (p == null) return "";
+                    if (p == null) return Finish("");
                     using var reg = ctOpenSsh.Register(() => { try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { } });
                     var stdout = p.StandardOutput.ReadToEnd();
                     var stderr = p.StandardError.ReadToEnd();
                     p.WaitForExit((int)effectiveTimeout.TotalMilliseconds);
                     if (ctOpenSsh.IsCancellationRequested)
-                        return sessionTokenOpenSsh.IsCancellationRequested ? "执行取消: 会话已断开" : "执行超时";
-                    return string.IsNullOrEmpty(stdout) ? stderr : stdout;
+                        return Finish(sessionTokenOpenSsh.IsCancellationRequested ? "执行取消: 会话已断开" : "执行超时");
+                    return Finish(string.IsNullOrEmpty(stdout) ? stderr : stdout);
                 }
                 catch (Exception ex)
                 {
-                    return "执行失败: " + ex.Message;
+                    return Finish("执行失败: " + ex.Message);
                 }
             });
         }
-        if (_ssh is not { IsConnected: true }) return "";
+        if (_ssh is not { IsConnected: true })
+        {
+            // 底层 SSH 客户端已失联但读泵可能还没收尾：同步 UI 状态，别再静默返回空串。
+            MarkSessionUnavailable("SSH 客户端已断开");
+            return Finish("执行失败: SSH 连接已断开");
+        }
         var sessionToken = _sessionDisconnectCts?.Token ?? CancellationToken.None;
         using var callCts = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
         callCts.CancelAfter(effectiveTimeout);
@@ -1140,11 +1209,11 @@ public sealed class TerminalSession : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return sessionToken.IsCancellationRequested ? "执行取消: 会话已断开" : "执行超时";
+            return Finish(sessionToken.IsCancellationRequested ? "执行取消: 会话已断开" : "执行超时");
         }
         catch (Exception ex)
         {
-            return "执行失败: " + ex.Message;
+            return Finish("执行失败: " + ex.Message);
         }
     }
 
@@ -1802,7 +1871,8 @@ public sealed class TerminalSession : IDisposable
         _sessionDisconnectCts = new CancellationTokenSource();
 
         try { _serialWriter?.Dispose(); } catch { }
-        _serialWriter = new TerminalSerialWriter(WriteRawInputBytes, SendPtyResizeSync);
+        _serialWriter = new TerminalSerialWriter(WriteRawInputBytes, SendPtyResizeSync,
+            ex => MarkSessionUnavailable("终端串行写入失败: " + ex.Message));
 
         try { _outputBatcher?.Dispose(); } catch { }
         _outputBatcher = new TerminalOutputBatcher(ScheduleUiOutputDrain);

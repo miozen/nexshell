@@ -73,6 +73,14 @@ public partial class SysInfoWindow : Window
             ShowPlaceholder("采集失败或无输出");
             return;
         }
+        // ExecAsync 的失败/超时/取消不是采集数据，不能喂给解析器显示成一堆 "-"。
+        if (trimmed.StartsWith("执行失败", StringComparison.Ordinal)
+            || trimmed.StartsWith("执行超时", StringComparison.Ordinal)
+            || trimmed.StartsWith("执行取消", StringComparison.Ordinal))
+        {
+            ShowPlaceholder(trimmed);
+            return;
+        }
         var info = SysInfoParser.Parse(text!);
         BuildCards(info);
     }

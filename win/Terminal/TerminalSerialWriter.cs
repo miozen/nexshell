@@ -14,6 +14,7 @@ public sealed class TerminalSerialWriter : IDisposable
 {
     private readonly Action<byte[]> _writeBytes;
     private readonly Action<uint, uint> _sendResize;
+    private readonly Action<Exception>? _onWriteError;
     private readonly ConcurrentQueue<byte[]> _inputQueue = new();
     private readonly SemaphoreSlim _signal = new(0);
     private readonly CancellationTokenSource _cts = new();
@@ -25,10 +26,12 @@ public sealed class TerminalSerialWriter : IDisposable
     private uint _pendingRows;
     private volatile bool _disposed;
 
-    public TerminalSerialWriter(Action<byte[]> writeBytes, Action<uint, uint> sendResize)
+    public TerminalSerialWriter(Action<byte[]> writeBytes, Action<uint, uint> sendResize,
+        Action<Exception>? onWriteError = null)
     {
         _writeBytes = writeBytes ?? throw new ArgumentNullException(nameof(writeBytes));
         _sendResize = sendResize ?? throw new ArgumentNullException(nameof(sendResize));
+        _onWriteError = onWriteError;
         _worker = Task.Run(WorkerLoop);
     }
 
@@ -73,7 +76,11 @@ public sealed class TerminalSerialWriter : IDisposable
                 while (!token.IsCancellationRequested && _inputQueue.TryDequeue(out var bytes))
                 {
                     try { _writeBytes(bytes); }
-                    catch { /* 断开或写入失败时不杀死串行消费循环，交由连接状态收尾 */ }
+                    catch (Exception ex)
+                    {
+                        // 不杀死消费循环；但必须上报写入失败，否则命令框会表现为“接受输入却无响应”。
+                        try { _onWriteError?.Invoke(ex); } catch { /* 回调失败不影响队列 */ }
+                    }
                 }
 
                 uint cols = 0, rows = 0;

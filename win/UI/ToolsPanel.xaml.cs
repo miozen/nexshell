@@ -17,7 +17,10 @@ namespace NexShell.UI;
 /// </summary>
 public partial class ToolsPanel : UserControl
 {
-    public const string CmdProcess = "ps -eo pid,user,rss,pcpu,comm,args --sort=-pcpu 2>/dev/null | head -n 80 || ps w 2>/dev/null | head -n 80";
+    // 不能用 `ps -eo ... | head || ps w ...`：pipeline 退出码取 head，ps -eo 失败时 fallback 永不执行。
+    public const string CmdProcess =
+        "PSOUT=`ps -eo pid,user,rss,pcpu,comm,args --sort=-pcpu 2>/dev/null`; " +
+        "if [ -n \"$PSOUT\" ]; then echo \"$PSOUT\" | head -n 80; else ps w 2>/dev/null | head -n 80; fi";
     public const string CmdNetwork = "ss -tulnpH 2>/dev/null || netstat -tulnp 2>/dev/null | tail -n +3";
     public static string CmdRoute(string host) =>
         RemoteScripts.TryBuildRouteCommand(host, out _, out var cmd, out _) ? cmd : "";
@@ -290,10 +293,17 @@ public partial class ToolsPanel : UserControl
 
     public async Task RunAsync(string label, string cmd)
     {
-        if (OnExec == null) { _result.ShowText("未连接会话", label); return; }
+        if (OnExec == null) { _result.ShowText("执行失败: 工具执行器未初始化", label); return; }
         _result.ShowRunning(label);
-        var result = await OnExec(cmd);
-        _result.ShowText(string.IsNullOrEmpty(result) ? $"{label}: 无输出（远端可能缺少该命令）" : result, label);
+        var result = await OnExec(cmd) ?? "";
+        if (result.StartsWith("执行失败", StringComparison.Ordinal)
+            || result.StartsWith("执行超时", StringComparison.Ordinal)
+            || result.StartsWith("执行取消", StringComparison.Ordinal))
+        {
+            _result.ShowText(result, label);
+            return;
+        }
+        _result.ShowText(result.Length == 0 ? $"{label}: 远端命令未返回内容" : result, label);
     }
 
     private void Card_MouseDown(object sender, MouseButtonEventArgs e) => e.Handled = true;

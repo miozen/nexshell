@@ -1,14 +1,14 @@
 # 开发接力状态
 
-- **Last Updated**: 2026-12-15（连接管理器 UX 改造完成：分组下拉、保持窗口、清空历史二次确认）
-- **Current Branch**: `dev` 领先 `main`（首发成功后的文档状态 + 本次 UX 改动，暂不合并以免触发 `0.2.2` 发布）
+- **Last Updated**: 2026-12-17（S4 会话健康与静默失败修复完成；S5/S6 UI 清理待做）
+- **Current Branch**: `dev` 领先 `main`（首发基线 + UX 改动 + S4 会话健康修复，暂不合并以免触发 `0.2.2` 发布）
 - **Working Tree**: **CLEAN**（构建产物与 `.workbuddy-ai/` 不进 Git）
 - **Repository**: `origin = ssh://git@ssh.github.com:443/miozen/nexshell.git`；旧仓库仅保留 fetch，push 已禁用
 - **Project**: Windows-only 自用 SSH / SFTP 客户端；macOS、AI/Agent/CLI/MCP/WebSSH 与旧项目品牌历史均不在当前树中
 - **Version**: 源码维护稳定 SemVer，当前 `0.2.1`（首次发布已由 CI 从 0.2.0 patch+1 写回）；后续发布 CI 自动 +1 并写回、打 tag、发 Release（D-019）；UI 从程序集版本动态读取显示；测试构建用当前版本不自增；本地 `win/build.ps1 -BuildVersion` 可覆盖
 - **Validation Performed**:
   - `dotnet build win/NexShell.csproj -c Release`：0 错误 / 0 警告
-  - `dotnet test win/tests/NexShell.Tests.csproj -c Release`：114/114 通过
+  - `dotnet test win/tests/NexShell.Tests.csproj -c Release`：115/115 通过（S4 新增 TerminalSerialWriter 写失败回调测试）
   - `bash scripts/check-product-version.sh` 通过；全仓库 tracked 文件无旧品牌字符串；新仓库无 `mac/` 与 macOS CI
   - MSBuild 三段版本注入已验证：`0.2.43` 写入程序集，`ProductVersion=0.2.43`、`FileVersion=0.2.43`
   - 监控脚本经 `dash -n` 语法检查与实跑：load 用 awk 三值、CPU 用 `cpu_busy` 1 秒差分、内存用 `MemAvailable`、进程 TOP 双采样按 CPU 增量排序（差分逻辑样本验证 worker/daemon 100%、init 0%）
@@ -16,10 +16,11 @@
   - D-019 发布流程：`actionlint 1.7.7` 对 build.yml / build-test.yml 零错误；写回 sed 在临时副本 3 处（csproj/iss/package-win.ps1）全部命中；`0.2.0 -> 0.2.1` 计算正确；防重入条件 `needs`/`outputs` 引用校验通过
   - 首次发布 run 49455531669：prepare + windows 成功（构建/测试/安装包 OK），release 失败于 push——`GITHUB_TOKEN` 无 `workflows` 权限，拒绝对 `release-windows.yml` 的修改；已修复为不写回 workflow 文件（详见 D-019 修订）
   - 连接管理器 UX 改造后再次本地验证：`dotnet build -c Release` 0/0、`dotnet test -c Release` 114/114、`git diff --check` 与 `check-product-version.sh` 均通过
+  - S4 会话健康与静默失败修复后：`dotnet build -c Release` 0/0、`dotnet test -c Release` 115/115、`git diff --check` 通过
 - **Validation Pending / Environment-Limited**:
   - 6 项人工 GUI 冒烟（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第八至十节）
   - 实时 `sshd` / 代理 / 旧算法协议回环：`Environment-Limited`（本机与 WSL 无 Docker / `openssh-server`）
   - 首次真实自动发布已完成：run 49487908833 success，tag `v0.2.1`，Release `NexShell 0.2.1` 含 `NexShell-0.2.1-win-x64-setup.exe`（51.3 MB）；防重入生效，未二次发布
-- **Behavior Notes**: WebDAV 上传/恢复需先在备份选项中启用保存；非 FIDO2 OpenSSH 回退要求有私钥、无代理且系统装有 `ssh.exe`；旧版配置目录数据不会被读取。发布只在 main 发生，dev 不要手动改版本号（避免合并冲突）。连接管理器的分组字段现在是可编辑下拉：可选现有分组、可直接输入新分组，空值统一归「默认」；新增/编辑主机不再关闭连接管理器，保存后自动 Reload；「＋分组」按钮已移除，改主机分组走编辑窗口；清空最近连接历史增加二次确认。代理管理模态（U-6）保持不变
-- **Exact Next Action**: 等待用户确认后再把 `dev` 合并到 `main` 以触发 `0.2.2` 发布；新 UI 交互需按 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第十一节做人工冒烟；后续所有推送仅到 `origin`（`miozen/nexshell`），旧仓库 push 保持禁用
-- **Cross-machine Ready**: **YES**（新仓库已建立；`dev` 含 UX 改动，`main` 为已发布基线）
+- **Behavior Notes**: WebDAV 上传/恢复需先在备份选项中启用保存；非 FIDO2 OpenSSH 回退要求有私钥、无代理且系统装有 `ssh.exe`；旧版配置目录数据不会被读取。发布只在 main 发生，dev 不要手动改版本号（避免合并冲突）。连接管理器的分组字段现在是可编辑下拉：可选现有分组、可直接输入新分组，空值统一归「默认」；新增/编辑主机不再关闭连接管理器，保存后自动 Reload；「＋分组」按钮已移除，改主机分组走编辑窗口；清空最近连接历史增加二次确认。代理管理模态（U-6）保持不变。S4 后：底层 SSH/OpenSSH 失联会主动同步会话为断开并记日志；`ExecAsync` 的失败/空结果不再静默，命令框只有真正入队/写入成功才清空并记历史；终端串行写入失败会回调上报；进程管理命令 fallback 已修正
+- **Exact Next Action**: 继续 S5（删除 5 处重复内容区关闭按钮）与 S6（设置窗口高度自适应 + 占位菜单/死 API 清理）；完成后再做人工 GUI 冒烟，用户确认后才把 `dev` 合并到 `main` 触发 `0.2.2` 发布
+- **Cross-machine Ready**: **YES**（新仓库已建立；`dev` 含 UX 与 S4 改动，`main` 为已发布基线）
