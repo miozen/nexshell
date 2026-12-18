@@ -20,6 +20,7 @@ public sealed class SessionDiagnostics
     private int _backend;
     private volatile bool _detailedEventsEnabled;
     private long _lastActivity;
+    private long _lastNetworkActivity;
 
     public string SessionId { get; }
     public int EventCapacity => _events.Capacity;
@@ -42,10 +43,23 @@ public sealed class SessionDiagnostics
         SessionId = string.IsNullOrEmpty(sessionId) ? Guid.NewGuid().ToString("N") : sessionId;
         _events = new DiagnosticRingBuffer(eventCapacity);
         _lastActivity = DiagnosticClock.Now();
+        _lastNetworkActivity = _lastActivity;
     }
 
     public void SetDetailedEvents(bool enabled) => _detailedEventsEnabled = enabled;
     public bool DetailedEventsEnabled => _detailedEventsEnabled;
+
+    /// <summary>
+    /// NRP-R007：记录一次真实网络读写活动（读泵收到字节 / 写入成功），用于半开诊断判定。
+    /// 仅更新单调时间戳并计数，不参与连接状态机、不触发任何动作。
+    /// </summary>
+    public void ObserveNetworkActivity()
+    {
+        Interlocked.Exchange(ref _lastNetworkActivity, DiagnosticClock.Now());
+        Increment(DiagnosticCounter.NetworkActivityObservations);
+    }
+
+    public long LastNetworkActivityTimestamp => Interlocked.Read(ref _lastNetworkActivity);
 
     public long Increment(DiagnosticCounter counter, long delta = 1)
     {
@@ -135,14 +149,25 @@ public sealed class SessionDiagnostics
 
     public long LastActivityTimestamp => Interlocked.Read(ref _lastActivity);
 
-    public SessionDiagnosticSnapshot CreateSnapshot(bool connected)
+    /// <summary>
+    /// 生成快照。halfOpenIdleThresholdMs &gt; 0 时按该阈值计算半开诊断状态；
+    /// 默认 0（阈值未定/依赖 NRP-1B 基线）时保持 Unknown，绝不预设"多久算半开"的结论。
+    /// </summary>
+    public SessionDiagnosticSnapshot CreateSnapshot(bool connected, double halfOpenIdleThresholdMs = 0)
     {
         var counters = new Dictionary<string, long>(StringComparer.Ordinal);
         for (var i = 0; i < CounterNames.Length; i++)
             counters[CounterNames[i]] = Interlocked.Read(ref _counters[i]);
 
+        var now = DiagnosticClock.Now();
+        var lastNet = Interlocked.Read(ref _lastNetworkActivity);
+        var idleMs = lastNet > 0 ? DiagnosticClock.ElapsedMilliseconds(lastNet, now) : 0;
+        var halfOpen = HalfOpenDetector.Evaluate(lastNet, now, halfOpenIdleThresholdMs, connected);
+
         return new SessionDiagnosticSnapshot
         {
+            NetworkIdleMilliseconds = idleMs,
+            HalfOpenStatus = halfOpen.ToString(),
             SessionId = SessionId,
             SessionEpoch = CurrentSessionEpoch,
             ConnectionAttemptId = CurrentConnectionAttemptId,

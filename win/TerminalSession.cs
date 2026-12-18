@@ -334,6 +334,11 @@ public sealed class TerminalSession : IDisposable
     /// <summary>InitAsync 等待 JS ready；超时/失败则连接前就能明确报错，避免黑屏假成功。</summary>
     private TaskCompletionSource<bool>? _readyTcs;
     private const int ReadyTimeoutMs = 10_000;
+    /// <summary>
+    /// NRP-R007：半开"疑似"诊断参考阈值（90 秒），仅在用户生成快照时供参考。
+    /// 不是"判定半开"的结论——真实阈值依赖 NRP-1B 实测基线，且本判定不触发断连/重连/命令。
+    /// </summary>
+    private const double HalfOpenDiagnosticIdleMs = 90_000;
 
     private void AppendOutputBuffer(string text)
     {
@@ -392,7 +397,7 @@ public sealed class TerminalSession : IDisposable
         _diagnostics.OutputQueuedBytes = _outputBatcher?.QueuedBytes ?? 0;
         _diagnostics.OutputPeakBytes = Math.Max(_diagnostics.OutputPeakBytes, _outputBatcher?.PeakQueuedBytes ?? 0);
         _diagnostics.OutputDroppedBytes = _outputBatcher?.DroppedBytes ?? 0;
-        return _diagnostics.CreateSnapshot(_connected);
+        return _diagnostics.CreateSnapshot(_connected, HalfOpenDiagnosticIdleMs);
     }
 
     /// <summary>NRP-1：用户主动取快照时读取 xterm.js 聚合计数；不传输正文，不参与输出调度。</summary>
@@ -1347,6 +1352,7 @@ public sealed class TerminalSession : IDisposable
     private void CompleteRawWrite(int byteCount)
     {
         _diagnostics.Increment(DiagnosticCounter.WriteCompleted);
+        _diagnostics.ObserveNetworkActivity(); // NRP-R007：写成功代表网络活动，刷新半开判定的最近活动时间
         _diagnostics.RecordDetailed("write_completed",
             "bytes=" + byteCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
@@ -2197,6 +2203,7 @@ public sealed class TerminalSession : IDisposable
     private void EnqueueOutputBytes(byte[] utf8Bytes)
     {
         if (utf8Bytes.Length == 0) return;
+        _diagnostics.ObserveNetworkActivity(); // NRP-R007：读泵收到远端数据，刷新半开判定的最近活动时间
         var batcher = _outputBatcher;
         if (batcher != null)
         {

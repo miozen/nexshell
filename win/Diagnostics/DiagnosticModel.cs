@@ -14,6 +14,32 @@ public enum DiagnosticBackend
     Local = 3,
 }
 
+/// <summary>
+/// 半开连接的诊断判定（NRP-R007）：只表达"证据是否足以怀疑"，不触发断连、重连或任何 Shell 命令。
+/// Unknown = 证据不足（例如尚未建立连接或阈值未配置）；Active = 最近有网络活动；SuspectedHalfOpen = 长时间无活动但状态仍为已连接。
+/// </summary>
+public enum HalfOpenStatus
+{
+    Unknown = 0,
+    Active = 1,
+    SuspectedHalfOpen = 2,
+}
+
+/// <summary>
+/// 纯逻辑半开判定：基于单调时钟，不访问任何连接状态，不产生副作用（D-NRP-15：仅观测）。
+/// 阈值必须由调用方传入（应用/诊断策略），本类不假定"多久算半开"——该判定依赖 NRP-1B 实测基线，当前不设默认结论。
+/// </summary>
+public static class HalfOpenDetector
+{
+    public static HalfOpenStatus Evaluate(long lastNetworkActivityTimestamp, long nowTimestamp,
+        double idleThresholdMs, bool connected)
+    {
+        if (!connected || idleThresholdMs <= 0) return HalfOpenStatus.Unknown;
+        var idle = DiagnosticClock.ElapsedMilliseconds(lastNetworkActivityTimestamp, nowTimestamp);
+        return idle >= idleThresholdMs ? HalfOpenStatus.SuspectedHalfOpen : HalfOpenStatus.Active;
+    }
+}
+
 /// <summary>输入来源分类；只记录类别，不记录任何输入内容。</summary>
 public enum DiagnosticInputSource
 {
@@ -81,6 +107,8 @@ public enum DiagnosticCounter
     InputQueueRejectedFull,
     ResizeFailed,
     OutputDesyncReported,
+    // NRP-R007：网络活动观测计数（仅计数，不参与状态机）。
+    NetworkActivityObservations,
 }
 
 /// <summary>单条诊断事件。Detail 只能包含脱敏后的类别/原因，不得含命令、凭据或终端正文。</summary>

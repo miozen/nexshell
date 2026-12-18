@@ -25,6 +25,10 @@ public sealed class SessionDiagnosticSnapshot
     public Dictionary<string, long> Counters { get; set; } = new(StringComparer.Ordinal);
     public DiagnosticEvent[] RecentEvents { get; set; } = Array.Empty<DiagnosticEvent>();
     public long LastActivityMonoTimestamp { get; set; }
+    /// <summary>NRP-R007：距最近一次网络活动的毫秒数（单调时钟）；0 表示未观测。</summary>
+    public double NetworkIdleMilliseconds { get; set; }
+    /// <summary>NRP-R007：半开诊断判定（Unknown/Active/SuspectedHalfOpen），仅供参考，不触发动作。</summary>
+    public string HalfOpenStatus { get; set; } = "Unknown";
 }
 
 /// <summary>用户主动获取的整体诊断快照。</summary>

@@ -19,6 +19,7 @@
 | `DiagnosticsTests.cs` | 单元 | NRP-1 诊断：事件环、计数器线程安全、脱敏快照、增量聚合 |
 | `Nrp2TerminalPipelineTests.cs` | 单元/静态证据 | **NRP-2**：有界队列（条目/字节）、输入状态语义、resize 解耦与公开 API、输出失同步上报 |
 | `Nrp3LifecycleTests.cs` | 单元 | **NRP-3**：worker 退出可判定、Dispose 非阻塞、阻塞写后收敛、重复 Dispose 幂等 |
+| `Nrp3HalfOpenTests.cs` | 单元 | **NRP-3 补充**：半开判定纯逻辑、网络活动观测、快照 Unknown/Suspected 状态 |
 
 历史记录（HANDOFF/CURRENT_PLAN）：最近一次全量 `dotnet test -c Release` 为 **116/116 通过**（S7 后）；更早记录 115/115、114/114。**这些是历史记录，不作为本轮测试结果。**
 
@@ -59,6 +60,16 @@
 | `R011_MultipleDisposeIsIdempotent` | R011 | 重复 Dispose 幂等 |
 
 > NRP-3 底层 I/O 终止、连接取消、WebView2 恢复、焦点整改均暂缓（须 NRP-1B 实测）；上述测试不覆盖真实 SSH，实机仍 `Not Executed / Pending GUI`。
+
+### NRP-3 补充：R007 半开可观测判定（2026-12-18）
+
+```
+命令：dotnet test win/tests/NexShell.Tests.csproj --configuration Release --nologo
+结果：141/141 通过（失败 0，跳过 0）—— 原 137 + 新增 4（Nrp3HalfOpenTests）
+构建：dotnet build win/NexShell.csproj -c Release -f net10.0-windows -r win-x64 → 0 错误 / 0 警告
+```
+
+> 半开判定为纯逻辑、无副作用（不自动断连/重连/发命令）；真实半开场景 T02/T03/T04/T05/T23 需故障注入 + GUI，`Not Executed / Environment-Limited`，已列明于 `NRP_MANUAL_TEST_PENDING.md`。
 
 ## 2. NRP-0 历史定向测试（非本轮结果）
 

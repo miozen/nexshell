@@ -468,3 +468,15 @@
 | R011 释放无判定依据 | `TerminalSession.ObserveWriterRelease` 后台异步观测 worker 退出并记诊断；未收敛保持 Quarantined，不虚报 Released | `R011_MultipleDisposeIsIdempotent` + R010 收敛判定测试通过 | 部分整改 | 读线程/SSH 资源的完整释放判定待实机；不得 UI 线程阻塞 |
 
 **统计口径不变**：未关闭 15 / Resolved 1 / Reproduced 0。R007/R008/R005/R016 本轮暂缓，状态与证据等级不变。
+
+---
+
+## 十、R007 半开可观测判定补充（2026-12-18）
+
+> 用户明确需人工/GUI 测试项"目前基本上做不了"，要求列明并继续推进整改。人工测试项已列明于 `NRP_MANUAL_TEST_PENDING.md`。本补充只做纯逻辑、无副作用的半开诊断判定，不改变 R007 的风险等级与证据状态。
+
+| 风险 | 补充内容 | 代码/单测证据 | 状态 | 剩余门禁 |
+| --- | --- | --- | --- | --- |
+| R007 半开检测 | 纯逻辑 `HalfOpenDetector` + 网络活动时间观测 + 快照 `NetworkIdleMilliseconds`/`HalfOpenStatus`；默认阈值 0 → Unknown，不预设结论；不自动断连/重连/发命令 | `Nrp3HalfOpenTests`（4 项）通过；全量 141/141 | 诊断能力增强（非关闭） | 真实阈值/复现率待 NRP-1B 的 T02/T03/T04/T05/T23 故障注入 + GUI；当前 Not Executed / Environment-Limited |
+
+**R007 仍为 P1 / Suspected，Reproduced=0，统计口径不变。"疑似半开"仅供诊断定位，不等于故障已检测或已解决。**

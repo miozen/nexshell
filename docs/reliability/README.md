@@ -61,6 +61,8 @@ NexShell 是面向 Windows 的长期自用 SSH / SFTP / 终端客户端。本专
 | [NRP_1B_EXECUTION_REPORT.md](NRP_1B_EXECUTION_REPORT.md) | NRP-1B 执行范围、环境搭建证据、交付物与 Next Action |
 | [NRP_02_EXECUTION_REPORT.md](NRP_02_EXECUTION_REPORT.md) | NRP-2 终端管线整改实现、验证（133/133 + 构建 0/0）、证据边界与退出条件 |
 | [NRP_03_EXECUTION_REPORT.md](NRP_03_EXECUTION_REPORT.md) | NRP-3 可判定释放子集实现、验证（137/137 + 构建 0/0）、暂缓项与证据边界 |
+| [NRP_3B_HALF_OPEN_REPORT.md](NRP_3B_HALF_OPEN_REPORT.md) | R007 半开可观测判定补充（纯逻辑、无副作用）、验证（141/141）与阈值边界 |
+| [NRP_MANUAL_TEST_PENDING.md](NRP_MANUAL_TEST_PENDING.md) | 需人工/GUI/实机/故障注入、当前做不了的测试项清单（全部 Not Executed） |
 
 ## 执行约束（本专项通用）
 
