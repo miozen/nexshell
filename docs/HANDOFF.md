@@ -5,7 +5,7 @@
 - **NRP-1B 环境/基线**：隔离 sshd 环境已就绪（`NRP1B_SMOKE_OK`，账户 `nrp1b_test`、端口 `127.0.0.1:22222`，系统 sshd(22) 未受影响）。GUI 诊断运行验收（D-NRP-22 首关口）与整改前基线 T19/T20/T21/T23/T25/T26/T27 仍 `Not Executed / Pending GUI`，不标通过；D-NRP-26 后不再作为进入 NRP-2 的前置。详见 `NRP_1B_EXECUTION_REPORT.md`。
 - 修订后风险：未关闭 15（P1 7 + P2 8，含新增 R016），Resolved 1；Code-Confirmed 12 / Suspected 3 / Reproduced 0。A/B 故障未复现、未确认根因；NRP-2 为结构风险整改，非已确认根因修复，未标任何项 Resolved。
 - **Last Updated**: 2026-12-18（NRP-3 补充 R007 半开可观测判定 + 人工测试受限清单完成并提交推送 `b09e57b`，接力同步提交 `2055565`；会话恢复时复跑构建/测试核验通过；GUI 实机仍待）
-- **Current Branch**: `dev` @ `2055565`，与 `origin/dev` 同步；领先 `main`，暂不合并以免触发 `0.2.2` 发布
+- **Current Branch**: `dev`，与 `origin/dev` 同步（具体 HEAD 以 `git log -1` 为准）；领先 `main`，暂不合并以免触发 `0.2.2` 发布
 - **Working Tree**: **CLEAN**（全部 NRP-0/0R/1/1B/2/3 改动已提交；构建产物与 `.workbuddy-ai/` 不进 Git）
 - **Repository**: `origin = ssh://git@ssh.github.com:443/miozen/nexshell.git`；旧仓库仅保留 fetch，push 已禁用
 - **Project**: Windows-only 自用 SSH / SFTP 客户端；macOS、AI/Agent/CLI/MCP/WebSSH 与旧项目品牌历史均不在当前树中
@@ -34,5 +34,5 @@
   - 隔离 sshd 回环：NRP-1B 已在 WSL Ubuntu 安装 `openssh-server`，独立端口 22222 自检通过（`NRP1B_SMOKE_OK`）；代理 / 旧算法协议回环仍 `Environment-Limited`
   - 首次真实自动发布已完成：run 49487908833 success，tag `v0.2.1`，Release `NexShell 0.2.1` 含 `NexShell-0.2.1-win-x64-setup.exe`（51.3 MB）；防重入生效，未二次发布
 - **Behavior Notes**: WebDAV 上传/恢复需先在备份选项中启用保存；非 FIDO2 OpenSSH 回退要求有私钥、无代理且系统装有 `ssh.exe`；旧版配置目录数据不会被读取。发布只在 main 发生，dev 不要手动改版本号（避免合并冲突）。连接管理器的分组字段现在是可编辑下拉：可选现有分组、可直接输入新分组，空值统一归「默认」；新增/编辑主机不再关闭连接管理器，保存后自动 Reload；「＋分组」按钮已移除，改主机分组走编辑窗口；清空最近连接历史增加二次确认。代理管理模态（U-6）保持不变。S4 后：底层 SSH/OpenSSH 失联会主动同步会话为断开并记日志；`ExecAsync` 的失败/空结果不再静默，命令框只有真正入队/写入成功才清空并记历史；终端串行写入失败会回调上报；进程管理命令 fallback 已修正。S5 后：连接管理器、系统信息、代理管理、密钥管理、指纹管理均移除内容区「关闭」按钮，统一靠原生标题栏 `✕` / `Esc`；主窗口/编辑器/工具浮窗的内部关闭保留。S6 后：设置、主机编辑、代理编辑窗口改为按内容自适应高度，不再预留大片空白；命令建议移除永久禁用的 Tab 补全项；备份选项只显示本地与 WebDAV 两张已接入卡片；汉堡菜单的文件子菜单不再重复密钥/指纹/导入导出入口，导入导出统一留在「云端同步」；无调用方的 `SaveRenderPreference` 已删除；`.workbuddy-ai/` 已加入 `.gitignore`。S7 后：主机编辑的可编辑分组框补齐 `PART_EditableTextBox` 暗色模板，打开编辑窗口即显示当前分组（空值显示「默认」），切换/输入分组后显示正确；实时监控内存与交换按 MB 阈值自适应，小于 1024 MB 显示 M，否则显示 G，不再出现 `597.1G/1G` 这类错误单位
-- **Exact Next Action**: 本轮 R007 半开可观测判定 + 人工测试受限清单已提交推送（`b09e57b`，工作区 CLEAN）。NRP-3 剩余项（底层 I/O 终止、连接取消中断建连、WebView2 自动恢复、焦点/R016）及全部人工/GUI 测试（见 `NRP_MANUAL_TEST_PENDING.md`）受 D-NRP-15/16/18 与 NRP-1B 实测门禁约束，暂缓；不主动进入 NRP-4/5。**用户已明确人工测试当前做不了，并授权"后续构建发现问题再处理"**：按新切片登记。不合并 `main`、不手动 bump 版本、不发布 0.2.2（D-NRP-08）。跨机器接力以 `origin/dev` 的 `2055565` 为准。
-- **Cross-machine Ready**: **YES**（`dev` @ `2055565` 已推送 `origin/dev`，含连接管理器 UX、S4/S5/S6/S7 与全部 NRP-0/0R/1/1B/2/3 改动及人工测试清单；`main` 仍为已发布基线 `0.2.1`）
+- **Exact Next Action**: 本轮 R007 半开可观测判定 + 人工测试受限清单已提交推送（`b09e57b`，工作区 CLEAN）。NRP-3 剩余项（底层 I/O 终止、连接取消中断建连、WebView2 自动恢复、焦点/R016）及全部人工/GUI 测试（见 `NRP_MANUAL_TEST_PENDING.md`）受 D-NRP-15/16/18 与 NRP-1B 实测门禁约束，暂缓；不主动进入 NRP-4/5。**用户已明确人工测试当前做不了，并授权"后续构建发现问题再处理"**：按新切片登记。不合并 `main`、不手动 bump 版本、不发布 0.2.2（D-NRP-08）。跨机器接力以 `origin/dev` 当前 HEAD 为准（`git pull` 后 `git log -1` 核对）。
+- **Cross-machine Ready**: **YES**（`dev` 已推送 `origin/dev`，含连接管理器 UX、S4/S5/S6/S7 与全部 NRP-0/0R/1/1B/2/3 改动及人工测试清单；`main` 仍为已发布基线 `0.2.1`）

@@ -60,4 +60,4 @@ NexShell 新仓库已完成干净起步，工作树仅含 Windows 端；P1 数�
 
 ## Next Action
 
-本轮 R007 半开可观测判定 + 人工测试受限清单已提交推送（`b09e57b`，工作区 CLEAN）。NRP-3 剩余项（底层 I/O 终止、连接取消、WebView2 恢复、R016 焦点）及全部人工/GUI 测试（见 `NRP_MANUAL_TEST_PENDING.md`）受 D-NRP-15/16/18 与 NRP-1B 实测门禁约束，暂缓；不主动进入 NRP-4/5。用户明确人工测试当前做不了，后续构建/使用发现问题按新切片登记处理。GUI 诊断运行验收与整改前基线仍 `Not Executed / Pending GUI`。不合并 `main`、不 bump 版本、不发布 `0.2.2`。跨机器接力以 `origin/dev` 的 `2055565` 为准。
+本轮 R007 半开可观测判定 + 人工测试受限清单已提交推送（`b09e57b`，工作区 CLEAN）。NRP-3 剩余项（底层 I/O 终止、连接取消、WebView2 恢复、R016 焦点）及全部人工/GUI 测试（见 `NRP_MANUAL_TEST_PENDING.md`）受 D-NRP-15/16/18 与 NRP-1B 实测门禁约束，暂缓；不主动进入 NRP-4/5。用户明确人工测试当前做不了，后续构建/使用发现问题按新切片登记处理。GUI 诊断运行验收与整改前基线仍 `Not Executed / Pending GUI`。不合并 `main`、不 bump 版本、不发布 `0.2.2`。跨机器接力以 `origin/dev` 当前 HEAD 为准（`git pull` 后 `git log -1` 核对）。
