@@ -50,6 +50,9 @@ public sealed class TerminalSerialWriter : IDisposable
     private readonly SemaphoreSlim _signal = new(0);
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _worker;
+    private readonly TaskCompletionSource<bool> _workerExited =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _workerExitObserved;
 
     private readonly object _resizeLock = new();
     private bool _hasPendingResize;
@@ -80,6 +83,24 @@ public sealed class TerminalSerialWriter : IDisposable
     public long QueuedBytes => Interlocked.Read(ref _queuedBytes);
     public long PeakQueuedBytes => Interlocked.Read(ref _peakQueuedBytes);
     public int RejectedFullCount => Volatile.Read(ref _rejectedFullCount);
+
+    /// <summary>
+    /// NRP-R010/R011：后台 worker 是否已确实退出（可验证的释放判定依据）。
+    /// 注意：这不代表底层同步 I/O 已终止——SSH.NET 的 Write 不可取消，仅在本次写返回后 worker 才能收敛。
+    /// </summary>
+    public bool WorkerExited => Volatile.Read(ref _workerExitObserved) != 0;
+
+    /// <summary>供后台线程/测试等待 worker 收敛；调用方不得在 WPF UI 线程同步阻塞等待。</summary>
+    public Task<bool> WaitForWorkerExitAsync(int timeoutMs) => WaitForWorkerExitAsync(TimeSpan.FromMilliseconds(timeoutMs));
+
+    public async Task<bool> WaitForWorkerExitAsync(TimeSpan timeout)
+    {
+        if (WorkerExited) return true;
+        var completed = _workerExited.Task;
+        if (timeout <= TimeSpan.Zero) return completed.IsCompleted;
+        var winner = await Task.WhenAny(completed, Task.Delay(timeout)).ConfigureAwait(false);
+        return winner == completed && completed.Result;
+    }
 
     /// <summary>
     /// 入队一段输入。返回 true 仅表示进入有界队列（Pending），
@@ -215,10 +236,22 @@ public sealed class TerminalSerialWriter : IDisposable
         catch (OperationCanceledException)
         {
         }
+        catch (Exception ex)
+        {
+            // 防御：worker 意外异常也必须标记退出，避免 WaitForWorkerExitAsync 永久等待。
+            _diagnostics?.Increment(DiagnosticCounter.WriteFailed);
+            _diagnostics?.Record("writer_loop_faulted", DiagnosticText.ExceptionSummary(ex));
+        }
         finally
         {
             _diagnostics?.Increment(DiagnosticCounter.WorkerExited);
             _diagnostics?.Record("writer_exited", "queue=" + _inputQueue.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            // NRP-R010：资源由 worker 独占释放，Dispose 只负责 Cancel+Release，消除双方对 CTS/Semaphore 的竞争。
+            // 此时 worker 已停止使用 token 与 signal，Dispose 它们不会再产生 ObjectDisposedException 竞争。
+            try { _signal.Dispose(); } catch { }
+            try { _cts.Dispose(); } catch { }
+            Volatile.Write(ref _workerExitObserved, 1);
+            _workerExited.TrySetResult(true);
         }
     }
 
@@ -281,8 +314,10 @@ public sealed class TerminalSerialWriter : IDisposable
         if (_disposed) return;
         _disposed = true;
         _diagnostics?.Record("writer_dispose", "state=quarantined");
+        // NRP-R010：此处只做逻辑取消 + 唤醒，不 Dispose CTS/Semaphore，也不 Join worker。
+        // CTS/Semaphore 由 worker 在 finally 中独占释放；worker 退出状态经 WorkerExited/WaitForWorkerExitAsync 可判定。
+        // 不在 UI 线程阻塞等待 worker（D-NRP-15）；若 worker 卡在不可取消的底层写，状态保持 Quarantined 而非 Released。
         try { _cts.Cancel(); } catch { }
-        try { _signal.Release(); } catch { }
-        try { _cts.Dispose(); } catch { }
+        try { _signal.Release(); } catch (ObjectDisposedException) { } catch { }
     }
 }

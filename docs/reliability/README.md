@@ -18,7 +18,7 @@ NexShell 是面向 Windows 的长期自用 SSH / SFTP / 终端客户端。本专
 | NRP-1 | 基础诊断体系 | **有条件通过**（D-NRP-22），运行验收纳入 NRP-1B 首关口 |
 | NRP-1B | 隔离 SSH 环境与整改前基线 | **环境就绪 / GUI 基线采集待用户执行**（D-NRP-23；`NRP1B_SMOKE_OK`，基线待 GUI 采集） |
 | NRP-2 | SSH 与终端管线整治 | **本轮代码整改完成 / 自动化通过**（D-NRP-26；R001/R002/R003/R004/R006，133/133 测试 + 构建 0/0；ACK 暂缓、阶段未整体关闭） |
-| NRP-3 | 生命周期与并发整治 | 方向已批准，未执行 |
+| NRP-3 | 生命周期与并发整治 | **可判定释放子集完成 / 自动化通过**（D-NRP-27；R010/R011，137/137 测试 + 构建 0/0；底层 I/O 终止/连接取消/WebView2 恢复/焦点暂缓待 NRP-1B 实测） |
 | NRP-4 | SFTP 与辅助模块整治 | 按证据决定，未执行 |
 | NRP-5 | 故障注入与压力测试 | 未执行 |
 | NRP-6 | 独立交叉审查 | 未执行 |
@@ -26,13 +26,14 @@ NexShell 是面向 Windows 的长期自用 SSH / SFTP / 终端客户端。本专
 
 后续阶段的实际范围、顺序和整改方案应以 NRP-0 审计结论重新确定，不得自动推进。
 
-## 当前阶段：NRP-2 终端输入输出可靠性整改（本轮代码整改完成 / 自动化通过）
+## 当前阶段：NRP-3 可判定释放子集（本轮完成 / 自动化通过）
 
-- 审计基线：`dev` 分支，HEAD `0c62b87cc68b8c17d9ef423dc5a61c02b81f2312`（2026-12-17）
+- 审计基线：`dev` 分支，NRP-2 提交 `2fd5905` + 接力同步 `917e018`（2026-12-18）
 - 审计类型：定向审计（入口定位 → 调用链追踪 → 风险识别 → 证据核验）
-- 状态标记：**NRP-0 有条件通过 / NRP-0R 审阅通过 / NRP-1 有条件通过 / NRP-1B 环境就绪、基线待 GUI 采集 / NRP-2 本轮代码整改完成、阶段未整体关闭**
-- 已授权：D-NRP-20～26 已写入 `DECISIONS.md`；D-NRP-26 在 GUI 基线缺失下授权进入 NRP-2，以源码证据 + 自动化测试 + Release 构建为主验证，后续构建发现问题再处理。
-- NRP-2 本轮成果：R001 有界输入队列（4096 条 / 1 MiB）、R002 resize 交错调度、R003 输入状态语义、R004 消除静默丢弃 + 失同步上报、R006 公开 `ChangeWindowSize` 移除反射。Release 构建 0/0，自动化测试 133/133。详见 `NRP_02_EXECUTION_REPORT.md`。
+- 状态标记：**NRP-0 有条件通过 / NRP-0R 审阅通过 / NRP-1 有条件通过 / NRP-1B 环境就绪、基线待 GUI 采集 / NRP-2 代码整改完成 / NRP-3 可判定释放子集完成，阶段未整体关闭**
+- 已授权：D-NRP-20～27 已写入 `DECISIONS.md`；D-NRP-26 在 GUI 基线缺失下授权进入 NRP-2，D-NRP-27 授权进入 NRP-3 可判定释放子集。均以源码证据 + 自动化测试 + Release 构建为主验证，后续构建发现问题再处理。
+- NRP-2 成果：R001 有界输入队列（4096 条 / 1 MiB）、R002 resize 交错调度、R003 输入状态语义、R004 消除静默丢弃 + 失同步上报、R006 公开 `ChangeWindowSize` 移除反射。133/133 测试，详见 `NRP_02_EXECUTION_REPORT.md`。
+- NRP-3 本轮成果：R010 修复 Dispose 与 CTS/Semaphore 竞争、worker 退出可判定；R011 后台异步观测释放、未收敛保持 Quarantined 不虚报 Released。137/137 测试、构建 0/0，详见 `NRP_03_EXECUTION_REPORT.md`。
 - NRP-1B 隔离环境：外部 PowerShell `external-run.ps1 -Action rebuild` 成功，`NRP1B_SMOKE_OK`；账户 `nrp1b_test`、端口 `127.0.0.1:22222`、专用密钥认证正常，系统 sshd(22) 未受影响。
 - 仍待采集：GUI 冒烟、诊断运行验收（D-NRP-22 首关口）与 T19/T20/T21/T23/T25/T26/T27 基线标记 `Not Executed / Pending GUI`。
 - 重要说明：代码整改通过 **不代表** A/B 故障已解决或达到稳定版标准。A/B 仍未复现、Reproduced=0、未关闭风险 15 项。R004 端到端 ACK 流控因 D-NRP-13 前置背压验证未完成而暂缓；大量输出屏幕一致性、真实 resize 生效、重连无积压写出待实机与 NRP-5/6/7 关闭。NRP-7 前不发布 0.2.2。
@@ -59,6 +60,7 @@ NexShell 是面向 Windows 的长期自用 SSH / SFTP / 终端客户端。本专
 | [NRP_1B_BASELINE_REPORT.md](NRP_1B_BASELINE_REPORT.md) | 整改前基线采集项、执行状态、证据等级与 NRP-2 方案建议 |
 | [NRP_1B_EXECUTION_REPORT.md](NRP_1B_EXECUTION_REPORT.md) | NRP-1B 执行范围、环境搭建证据、交付物与 Next Action |
 | [NRP_02_EXECUTION_REPORT.md](NRP_02_EXECUTION_REPORT.md) | NRP-2 终端管线整改实现、验证（133/133 + 构建 0/0）、证据边界与退出条件 |
+| [NRP_03_EXECUTION_REPORT.md](NRP_03_EXECUTION_REPORT.md) | NRP-3 可判定释放子集实现、验证（137/137 + 构建 0/0）、暂缓项与证据边界 |
 
 ## 执行约束（本专项通用）
 

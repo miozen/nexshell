@@ -237,6 +237,27 @@ public sealed class TerminalSession : IDisposable
         catch { /* 窗口销毁时忽略 */ }
     }
 
+    /// <summary>
+    /// NRP-R010/R011：在后台等待 serial writer 的 worker 收敛，仅记录可验证的释放诊断。
+    /// 不阻塞 UI；超时（例如卡在 SSH.NET 不可取消的同步写）则明确记录未收敛，保持 Quarantined，绝不标 Released。
+    /// </summary>
+    private void ObserveWriterRelease(TerminalSerialWriter writer)
+    {
+        _ = Task.Run(async () =>
+        {
+            var converged = await writer.WaitForWorkerExitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            if (converged && writer.WorkerExited)
+            {
+                _diagnostics.Record("writer_released", "state=worker_exited");
+            }
+            else
+            {
+                _diagnostics.Record("writer_release_pending", "state=quarantined;reason=worker_not_exited");
+                Log.Warn("终端写入 worker 未在 5 秒内退出（可能卡在不可取消的底层写），会话保持隔离状态", "ssh");
+            }
+        });
+    }
+
     /// <summary>远端 OSC 标题变化。标签头**不**订阅此事件（用 TabTitle）。</summary>
     public event Action<TerminalSession>? TitleChanged;
 
@@ -2368,8 +2389,13 @@ public sealed class TerminalSession : IDisposable
             try { _sessionDisconnectCts?.Cancel(); } catch { }
             try { _sessionDisconnectCts?.Dispose(); } catch { }
             _sessionDisconnectCts = null;
-            try { _serialWriter?.Dispose(); } catch { }
+            // NRP-R010/R011：Dispose 只发逻辑取消，不 Join。后台异步观测 worker 退出并记诊断，
+            // 不虚报 Released——仅在确认 worker 退出后才记录实际释放；卡在不可取消底层写则保持 Quarantined。
+            var writerToRelease = _serialWriter;
+            try { writerToRelease?.Dispose(); } catch { }
             _serialWriter = null;
+            if (writerToRelease != null)
+                ObserveWriterRelease(writerToRelease);
             try { _outputBatcher?.Dispose(); } catch { }
             _outputBatcher = null;
             // SSH

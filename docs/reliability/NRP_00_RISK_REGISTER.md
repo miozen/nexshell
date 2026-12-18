@@ -455,3 +455,16 @@
 | R006 反射 resize | 改用公开 `ShellStream.ChangeWindowSize(uint,uint,uint,uint)`，移除 `_channel`/`_windowChange` 反射字段与 `CacheChannelReflection`，失败记 `ResizeFailed` 诊断 | `R006_PublicChangeWindowSizeApiExists...` 通过（公开 API 存在 + 反射字段已移除）；本地 2026.0.1 程序集 XML 已核验 | 缺陷已修（代码+静态证据） | 真实 SSH 上 resize 生效待 GUI |
 
 **统计口径**：等级与证据状态字段沿用原台账（未关闭 15 = P1 7 + P2 8，Resolved 1；Code-Confirmed 12 / Suspected 3 / Reproduced 0）。本轮提供的是**整改进展证据**，不改变 Reproduced=0 与 A/B 未复现的结论；R001–R004/R006 的「已修」为代码级收敛，实机关闭仍以 NRP-6 交叉审查与 NRP-7 稳定版验收为准。
+
+---
+
+## 九、NRP-3 整改记录（2026-12-18，D-NRP-27 授权）
+
+> 本轮仅实施不依赖 NRP-1B 实测的释放判定子集（R010/R011）；底层 I/O 终止、连接取消、WebView2 自动恢复、焦点仍暂缓（D-NRP-15/16/18）。详见 `NRP_03_EXECUTION_REPORT.md`。不标任何项 Resolved，统计口径不变。
+
+| 风险 | NRP-3 整改内容 | 代码/单测证据 | 当前状态 | 剩余门禁 |
+| --- | --- | --- | --- | --- |
+| R010 writer dispose 竞争 | `TerminalSerialWriter` 新增 `WorkerExited`/`WaitForWorkerExitAsync`；Dispose 只逻辑取消、不 Dispose CTS/Semaphore、不 Join；资源由 worker 独占释放，消除竞争 | `Nrp3LifecycleTests.R010_*`（收敛判定、非阻塞、阻塞写后收敛、幂等）通过 | 部分整改 | 底层同步 I/O 仍不可取消（SSH.NET 限制），须 NRP-1B 实测 |
+| R011 释放无判定依据 | `TerminalSession.ObserveWriterRelease` 后台异步观测 worker 退出并记诊断；未收敛保持 Quarantined，不虚报 Released | `R011_MultipleDisposeIsIdempotent` + R010 收敛判定测试通过 | 部分整改 | 读线程/SSH 资源的完整释放判定待实机；不得 UI 线程阻塞 |
+
+**统计口径不变**：未关闭 15 / Resolved 1 / Reproduced 0。R007/R008/R005/R016 本轮暂缓，状态与证据等级不变。

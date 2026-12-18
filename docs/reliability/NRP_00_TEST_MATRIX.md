@@ -18,6 +18,7 @@
 | `S2UiClosureTests.cs` / `S3FallbackAndMonitorTests.cs` / `QuickCommandStoreTests.cs` | 单元 | UI 闭环、回退策略、快捷命令 |
 | `DiagnosticsTests.cs` | 单元 | NRP-1 诊断：事件环、计数器线程安全、脱敏快照、增量聚合 |
 | `Nrp2TerminalPipelineTests.cs` | 单元/静态证据 | **NRP-2**：有界队列（条目/字节）、输入状态语义、resize 解耦与公开 API、输出失同步上报 |
+| `Nrp3LifecycleTests.cs` | 单元 | **NRP-3**：worker 退出可判定、Dispose 非阻塞、阻塞写后收敛、重复 Dispose 幂等 |
 
 历史记录（HANDOFF/CURRENT_PLAN）：最近一次全量 `dotnet test -c Release` 为 **116/116 通过**（S7 后）；更早记录 115/115、114/114。**这些是历史记录，不作为本轮测试结果。**
 
@@ -41,6 +42,23 @@
 | `R001_DefaultBoundIsLargeEnoughForNormalPaste` | R001 | 默认上限足够正常粘贴 |
 
 > 上述为纯逻辑/静态证据测试；GUI 实机与真实 SSH 端到端仍 `Not Executed / Pending GUI`，不计入通过。
+
+### NRP-3 本轮结果（2026-12-18，D-NRP-27）
+
+```
+命令：dotnet test win/tests/NexShell.Tests.csproj --configuration Release --nologo
+结果：137/137 通过（失败 0，跳过 0）—— 原 133 + 新增 4（Nrp3LifecycleTests）
+构建：dotnet build win/NexShell.csproj -c Release -f net10.0-windows -r win-x64 → 0 错误 / 0 警告
+```
+
+| 新增测试 | 对应风险 | 覆盖点 |
+| --- | --- | --- |
+| `R010_DisposeLetsWorkerConvergeAndReportsExited` | R010 | worker 退出可判定、释放后收敛 |
+| `R010_DisposeDoesNotBlockCaller` | R010/R011 | 写阻塞时 Dispose 立即返回、不虚报释放 |
+| `R010_BlockedWriteEventuallyConvergesAfterGateOpens` | R010 | 阻塞期间保持 Quarantined，底层写返回后收敛 |
+| `R011_MultipleDisposeIsIdempotent` | R011 | 重复 Dispose 幂等 |
+
+> NRP-3 底层 I/O 终止、连接取消、WebView2 恢复、焦点整改均暂缓（须 NRP-1B 实测）；上述测试不覆盖真实 SSH，实机仍 `Not Executed / Pending GUI`。
 
 ## 2. NRP-0 历史定向测试（非本轮结果）
 

@@ -11,7 +11,7 @@
 | NRP-1 | 基础诊断体系建设 | **有条件通过**（D-NRP-22），运行验收纳入 NRP-1B 首关口 |
 | **NRP-1B** | 隔离 SSH 测试环境及整改前故障基线 | **进行中 / Environment-Limited**（D-NRP-23 授权；WSL 黑名单+无桌面控制，基线未采集） |
 | NRP-2 | 终端输入输出可靠性整改 | **本轮代码整改完成 / 自动化通过**（D-NRP-26；R001/R002/R003/R004/R006 已改，133/133 测试 + Release 构建 0/0；ACK 暂缓、阶段未整体关闭，待实机/NRP-6/NRP-7） |
-| NRP-3 | 连接与生命周期可靠性整改 | 方向已批准（D-NRP-05），具体设计分阶段确认 |
+| NRP-3 | 连接与生命周期可靠性整改 | **可判定释放子集完成 / 自动化通过**（D-NRP-27；R010/R011，137/137 测试 + 构建 0/0；底层 I/O 终止/连接取消/WebView2 恢复/焦点暂缓待 NRP-1B 实测） |
 | NRP-4 | 辅助功能及 SFTP 验证与必要整改 | 必须验证，是否重构按证据决定（D-NRP-06） |
 | NRP-5 | 故障注入、压力及完整回归测试 | 未执行 |
 | NRP-6 | Codex 独立交叉审查 | 保留（D-NRP-09），不得以自审替代 |
@@ -109,8 +109,9 @@
 - **技术方案**：Dispose 协议统一（取消→停止消费→等待）；ProcessFailed 分级处理；心跳/最近活动时间判定半开；保留 `_sessionLifecycleGate` 串行化。
 - **局部重构**：是——释放路径局部重构，涉及 TerminalSession 与 Terminal.* 协作类。
 - **验收标准**：dispose 后无残留写/未观察异常；WebView2 异常可检测并反映状态；半开在界定时间内同步 UI。
-- **回归测试**：T02/T03/T04/T05/T09/T10/T11/T16；并发竞态测试。
+- **回归测试**：本轮实跑 137/137 全绿（原 133 + 新增 4 项 `Nrp3LifecycleTests`，见 `NRP_03_EXECUTION_REPORT.md`）；T02/T03/T04/T05/T09/T10/T11/T16 实机项待 NRP-5。
 - **退出条件**：R007/R010/R011 收敛；释放完成有判定依据。
+- **NRP-3 本轮实施结果（2026-12-18，D-NRP-27）**：仅做可判定释放子集——`TerminalSerialWriter` 暴露 worker 退出状态、修复 Dispose 与 CTS/Semaphore 竞争、非阻塞 Dispose；`TerminalSession.ObserveWriterRelease` 后台观测退出并记诊断，未收敛保持 Quarantined 不虚报 Released。R007/R008（底层 I/O 终止/连接取消）、R005（WebView2 恢复）、R016（焦点）因须 NRP-1B 实测而暂缓。阶段未整体关闭，不标 Resolved。
 
 ## NRP-4：SFTP 与辅助模块整治
 
