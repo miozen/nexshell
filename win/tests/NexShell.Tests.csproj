@@ -31,6 +31,9 @@
     <Compile Include="..\Terminal\TerminalOutputBatcher.cs" Link="Terminal\TerminalOutputBatcher.cs" />
     <Compile Include="..\Terminal\TerminalSerialWriter.cs" Link="Terminal\TerminalSerialWriter.cs" />
     <Compile Include="..\Terminal\ConnectionLifecycle.cs" Link="Terminal\ConnectionLifecycle.cs" />
+    <Compile Include="..\Diagnostics\DiagnosticModel.cs" Link="Diagnostics\DiagnosticModel.cs" />
+    <Compile Include="..\Diagnostics\SessionDiagnostics.cs" Link="Diagnostics\SessionDiagnostics.cs" />
+    <Compile Include="..\Diagnostics\DiagnosticSnapshot.cs" Link="Diagnostics\DiagnosticSnapshot.cs" />
     <Compile Include="..\Terminal\OpenSshFallbackPolicy.cs" Link="Terminal\OpenSshFallbackPolicy.cs" />
     <Compile Include="..\Monitor\NetworkInterfaceSelection.cs" Link="Monitor\NetworkInterfaceSelection.cs" />
     <Compile Include="..\Highlight\SemanticHighlight.cs" Link="Highlight\SemanticHighlight.cs" />

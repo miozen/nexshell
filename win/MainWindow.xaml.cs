@@ -16,6 +16,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using static System.Windows.Visibility;
+using NexShell.Diagnostics;
 using NexShell.Logging;
 using NexShell.Proxy;
 using NexShell.UI;
@@ -955,7 +956,10 @@ public partial class MainWindow : Window
         if (e.RemovedItems.Count > 0 && e.RemovedItems[0] is TabItem { Tag: TerminalSession oldS })
             oldS.View.Visibility = Visibility.Collapsed;
         if (e.AddedItems.Count > 0 && e.AddedItems[0] is TabItem { Tag: TerminalSession newS })
+        {
             newS.View.Visibility = Visibility.Visible;
+            newS.ObserveTabSwitch();
+        }
         // GitHub #1：旧 PlayRippleTransition 对 MainArea 做 RenderTargetBitmap。
         // WebView2 是 HwndHost，RTB 拍不到 HWND → 全黑遮罩 0.6–0.85s 闪黑/抖动。
         // 终端会话一律 WebView2，切 tab 禁止再走 RTB 涟漪（TransitionImage 保留给非 HWND 场景）。
@@ -978,6 +982,7 @@ public partial class MainWindow : Window
 
     private TerminalSession? ActiveSession => (Sessions.SelectedItem as TabItem)?.Tag as TerminalSession;
     private bool IsActiveSession(TerminalSession s) => ReferenceEquals(ActiveSession, s);
+    internal bool IsActiveSessionDiagnostic(TerminalSession s) => IsActiveSession(s);
 
     private void OnSessionStatusChanged(TerminalSession s, string msg) { if (IsActiveSession(s)) SetStatus(msg); }
     private void OnSessionConnectedChanged(TerminalSession s, bool on)
@@ -1600,7 +1605,8 @@ public partial class MainWindow : Window
     {
         var text = CmdInput.Text;
         if (string.IsNullOrWhiteSpace(text)) return;
-        if (ActiveSession is not { Connected: true })
+        var session = ActiveSession;
+        if (session is not { Connected: true })
         {
             SetStatus("无活动会话");
             return;
@@ -1610,7 +1616,9 @@ public partial class MainWindow : Window
         if (text == null) return;
 
         // 只有真正写入/入队成功才清空输入框并记历史；否则用户看到的是"发送成功但终端无响应"。
-        if (!ActiveSession.SendText(text + "\r"))
+        var queued = session.SendCommandBoxText(text + "\r");
+        session.ObserveCommandSend(queued);
+        if (!queued)
         {
             SetStatus("命令未发送：会话连接不可用");
             System.Media.SystemSounds.Beep.Play();
@@ -2137,6 +2145,7 @@ public partial class MainWindow : Window
         var help = new MenuItem { Header = "帮助" };
         help.Items.Add(Item("关于 NexShell", () => MessageBox.Show(this, $"NexShell {AppVersion}\nWindows 原生 SSH / SFTP 客户端\nWPF + WebView2/xterm.js + SSH.NET\nhttps://github.com/miozen/nexshell", "关于")));
         help.Items.Add(new Separator());
+        help.Items.Add(Item("生成诊断快照…", () => _ = SaveDiagnosticSnapshotAsync()));
         help.Items.Add(Item("项目仓库", () => { try { Process.Start(new ProcessStartInfo("https://github.com/miozen/nexshell") { UseShellExecute = true }); } catch { } }));
         menu.Items.Add(help);
 
@@ -2146,6 +2155,48 @@ public partial class MainWindow : Window
         menu.SetResourceReference(Control.BorderBrushProperty, "BrushBorderStrong");
         ApplyMenuTheme(menu);
         menu.IsOpen = true;
+    }
+
+    /// <summary>NRP-1：用户主动生成诊断快照；只采集聚合计数和脱敏事件，不上传。</summary>
+    private async Task SaveDiagnosticSnapshotAsync()
+    {
+        try
+        {
+            var snapshot = new DiagnosticSnapshot
+            {
+                AppVersion = AppVersion,
+                DotNetVersion = Environment.Version.ToString(),
+                OsVersion = Environment.OSVersion.VersionString,
+                SshNetVersion = typeof(Renci.SshNet.SshClient).Assembly.GetName().Version?.ToString() ?? "2026.0.1",
+            };
+            var sessions = Sessions.Items.OfType<TabItem>()
+                .Select(tab => tab.Tag)
+                .OfType<TerminalSession>()
+                .ToList();
+            foreach (var session in sessions)
+            {
+                try { await session.CollectFrontendDiagnosticsAsync().ConfigureAwait(true); }
+                catch { /* 单个页面读取失败不影响其他会话 */ }
+                snapshot.Sessions.Add(session.CreateDiagnosticSnapshot());
+            }
+            var path = DiagnosticSnapshotWriter.Write(snapshot);
+            if (string.IsNullOrEmpty(path))
+            {
+                SetStatus("诊断快照写入失败");
+                MessageBox.Show(this, "诊断快照写入失败，请检查本地诊断目录权限。", "诊断快照",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            SetStatus("诊断快照已生成");
+            MessageBox.Show(this, "诊断快照已生成（仅本地保存）：\n" + path, "诊断快照",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("生成诊断快照失败: " + ex.Message, "diagnostics");
+            MessageBox.Show(this, "生成诊断快照失败：" + ex.Message, "诊断快照",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     /// <summary>递归给 MenuItem 上主题前景，防止暗色白底无字。</summary>

@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
+using NexShell.Diagnostics;
 using NexShell.Logging;
 using NexShell.Proxy;
 using NexShell.Store;
@@ -177,8 +178,14 @@ public sealed class TerminalSession : IDisposable
         bool notify;
         lock (_lifecycle.SyncRoot)
         {
-            if (!_connected) return;
+            if (!_connected)
+            {
+                _diagnostics.Increment(DiagnosticCounter.StaleCallbackObservations);
+                _diagnostics.Record("stale_unavailable_signal", "reason=suppressed");
+                return;
+            }
             _connected = false;
+            _diagnostics.LifecycleState = "Quarantined";
             notify = true;
         }
         Log.Warn($"会话底层连接不可用（{reason}），已同步为断开", "ssh");
@@ -189,6 +196,42 @@ public sealed class TerminalSession : IDisposable
             {
                 SetStatus("连接已关闭");
                 try { ConnectedChanged?.Invoke(this, false); } catch { }
+            }));
+        }
+        catch { /* 窗口销毁时忽略 */ }
+    }
+
+    /// <summary>
+    /// NRP-R004：输出缓冲丢弃导致终端状态不再可信时，明确上报失同步。
+    /// 只改变可感知状态与诊断，不自动发送 clear/reset 等任何 Shell 命令（D-NRP-16）。
+    /// </summary>
+    private void ReportTerminalDesync(int droppedBytes)
+    {
+        if (Interlocked.Exchange(ref _terminalDesynced, 1) == 0)
+        {
+            _diagnostics.LifecycleState = "Desynchronized";
+            Log.Warn($"终端输出发生丢弃（{droppedBytes} 字节），屏幕状态可能与远端失同步", "ssh");
+        }
+        _diagnostics.Increment(DiagnosticCounter.OutputDesyncReported);
+        try
+        {
+            View.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try { SetStatus("终端输出过载：显示可能失同步"); } catch { }
+            }));
+        }
+        catch { /* 窗口销毁时忽略 */ }
+    }
+
+    /// <summary>NRP-R001/R003：输入被有界队列明确拒绝时，给用户可感知反馈，不误报「已发送」。</summary>
+    private void ReportInputRejected(string reason)
+    {
+        _diagnostics.Record("input_rejected", reason);
+        try
+        {
+            View.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try { SetStatus(reason); } catch { }
             }));
         }
         catch { /* 窗口销毁时忽略 */ }
@@ -221,12 +264,20 @@ public sealed class TerminalSession : IDisposable
     private DispatcherTimer? _fitTimer;
     private uint _cols = 80;
     private uint _rows = 24;
-    private object? _channel;
-    private MethodInfo? _windowChange;
+    // NRP-R004：输出丢弃导致终端失同步的可感知状态（仅观测+上报，不改渲染调度）。
+    private int _terminalDesynced;
     private volatile bool _connected;
     private volatile bool _isLocal;
     // S1：连接中关闭标签竞态——后台建连与断开/释放之间的代次闸门。
     private readonly ConnectionLifecycle _lifecycle = new();
+    // NRP-1：本会话独立诊断状态。仅观测，不参与连接、输入、输出或恢复决策。
+    private readonly SessionDiagnostics _diagnostics;
+    private long _lastFrontendOutMessages;
+    private long _lastFrontendWriteCalls;
+    private long _lastFrontendParseCallbacks;
+    private long _lastFrontendBridgeFailures;
+    private static readonly bool VerboseDiagnosticsEnabled = string.Equals(
+        Environment.GetEnvironmentVariable("NEXSHELL_DIAGNOSTICS_VERBOSE"), "1", StringComparison.Ordinal);
     // ExecAsync 会话级断开取消源：每次并发执行各自创建 LinkedCTS，避免 3s PollMonitor 取消在途 SFTP/工具命令。
     private CancellationTokenSource? _sessionDisconnectCts;
     private TerminalOutputBatcher? _outputBatcher;
@@ -307,6 +358,104 @@ public sealed class TerminalSession : IDisposable
         WireTerminalView();
         Title = label;
         _htmlPath = htmlPath;
+        _diagnostics = new SessionDiagnostics(SessionId);
+        _diagnostics.SetDetailedEvents(VerboseDiagnosticsEnabled);
+        _diagnostics.Record("session_created");
+    }
+
+    /// <summary>NRP-1：生成包含全部会话关联标识与聚合计数的本地快照。</summary>
+    public SessionDiagnosticSnapshot CreateDiagnosticSnapshot()
+    {
+        _diagnostics.InputQueueDepth = _serialWriter?.QueueDepth ?? 0;
+        _diagnostics.InputQueuePeak = Math.Max(_diagnostics.InputQueuePeak, _serialWriter?.PeakQueueDepth ?? 0);
+        _diagnostics.OutputQueuedBytes = _outputBatcher?.QueuedBytes ?? 0;
+        _diagnostics.OutputPeakBytes = Math.Max(_diagnostics.OutputPeakBytes, _outputBatcher?.PeakQueuedBytes ?? 0);
+        _diagnostics.OutputDroppedBytes = _outputBatcher?.DroppedBytes ?? 0;
+        return _diagnostics.CreateSnapshot(_connected);
+    }
+
+    /// <summary>NRP-1：用户主动取快照时读取 xterm.js 聚合计数；不传输正文，不参与输出调度。</summary>
+    public async Task CollectFrontendDiagnosticsAsync()
+    {
+        try
+        {
+            var core = View.CoreWebView2;
+            if (core == null) return;
+            var script = "(()=>{try{return window.pixDiagSnapshot?window.pixDiagSnapshot():null}catch(e){return null}})()";
+            var json = await core.ExecuteScriptAsync(script).ConfigureAwait(true);
+            if (string.IsNullOrWhiteSpace(json) || json == "null") return;
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            ApplyCumulative(DiagnosticCounter.FrontendOutMessages, ReadDiagnosticCount(root, "out"), ref _lastFrontendOutMessages);
+            ApplyCumulative(DiagnosticCounter.FrontendWriteCalls, ReadDiagnosticCount(root, "writes"), ref _lastFrontendWriteCalls);
+            ApplyCumulative(DiagnosticCounter.FrontendParseCallbacks, ReadDiagnosticCount(root, "parsed"), ref _lastFrontendParseCallbacks);
+            ApplyCumulative(DiagnosticCounter.FrontendBridgeFailures, ReadDiagnosticCount(root, "failed"), ref _lastFrontendBridgeFailures);
+        }
+        catch
+        {
+            _diagnostics.Increment(DiagnosticCounter.FrontendBridgeFailures);
+        }
+    }
+
+    private void ApplyCumulative(DiagnosticCounter counter, long reported, ref long last)
+    {
+        if (reported < last)
+        {
+            _diagnostics.Record("frontend_counter_reset", "counter=" + counter);
+            last = reported;
+            return;
+        }
+        var delta = reported - last;
+        if (delta > 0) _diagnostics.Increment(counter, delta);
+        last = reported;
+    }
+
+    private static long ReadDiagnosticCount(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var value)) return 0;
+        if (!value.TryGetInt64(out var n) || n <= 0) return 0;
+        return Math.Min(n, int.MaxValue);
+    }
+
+    internal void ObserveTabSwitch() => _diagnostics.Increment(DiagnosticCounter.TabSwitchEvents);
+
+    internal void ObserveCommandSend(bool queued)
+    {
+        _diagnostics.Increment(DiagnosticCounter.CommandSendEvents);
+        _diagnostics.Record("command_send", queued ? "result=queued" : "result=rejected");
+    }
+
+    internal void ObserveInputTargetMismatch()
+    {
+        _diagnostics.Increment(DiagnosticCounter.InputTargetMismatchObservations);
+        _diagnostics.Record("input_target_mismatch", "active_session_mismatch");
+    }
+
+    internal bool IsActiveDiagnosticTarget() =>
+        System.Windows.Application.Current.MainWindow is MainWindow mw && mw.IsActiveSessionDiagnostic(this);
+
+    private void BeginConnectionDiagnostics(ConnectionAttempt attempt, DiagnosticBackend backend)
+    {
+        _diagnostics.SetConnectionAttempt(attempt.Epoch);
+        _diagnostics.SetBackend(backend);
+        _diagnostics.Increment(DiagnosticCounter.ConnectAttempts);
+        _diagnostics.LifecycleState = "Active";
+        _diagnostics.Record("connect_begin", "backend=" + backend.ToString());
+    }
+
+    private void FinishConnectionDiagnostics()
+    {
+        _diagnostics.AdvanceSessionEpoch();
+        _diagnostics.Increment(DiagnosticCounter.ConnectPublished);
+        _diagnostics.LifecycleState = "Active";
+        _diagnostics.Record("connect_published");
+    }
+
+    private void FailConnectionDiagnostics(Exception ex)
+    {
+        _diagnostics.Increment(DiagnosticCounter.ConnectFailures);
+        _diagnostics.LifecycleState = "Unknown";
+        _diagnostics.Record("connect_failed", DiagnosticText.ExceptionSummary(ex));
     }
 
     /// <summary>共享 WebView2 环境：固定 UserDataFolder，避免默认目录被多实例/僵尸进程锁死导致 0x800705B4 超时。</summary>
@@ -345,10 +494,16 @@ public sealed class TerminalSession : IDisposable
     public async Task InitAsync()
     {
         if (string.IsNullOrWhiteSpace(_htmlPath) || !File.Exists(_htmlPath))
+        {
+            _diagnostics.Increment(DiagnosticCounter.WebViewInitFailures);
+            _diagnostics.Record("webview_init_failed", "reason=terminal_html_missing");
             throw new FileNotFoundException(
                 "终端页面缺失，无法打开会话。请确认安装目录下存在 web/terminal.html。",
                 _htmlPath);
+        }
 
+        _diagnostics.Increment(DiagnosticCounter.WebViewInitStarted);
+        _diagnostics.Record("webview_init_start");
         _readyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _jsReady = false;
 
@@ -379,9 +534,20 @@ public sealed class TerminalSession : IDisposable
         }
         catch (Exception ex)
         {
+            _diagnostics.Increment(DiagnosticCounter.WebViewInitFailures);
+            _diagnostics.Record("webview_init_failed", DiagnosticText.ExceptionSummary(ex));
             throw new InvalidOperationException(
                 "WebView2 初始化失败（请安装 Microsoft Edge WebView2 Runtime，或关掉残留的 msedgewebview2 后重试）：" + ex.Message, ex);
         }
+
+        try
+        {
+            _diagnostics.BrowserVersion = View.CoreWebView2.Environment.BrowserVersionString;
+        }
+        catch { /* Runtime 版本读取失败只保留“未读取”，不影响初始化 */ }
+        View.CoreWebView2.ProcessFailed -= OnWebView2ProcessFailed;
+        View.CoreWebView2.ProcessFailed += OnWebView2ProcessFailed;
+        _diagnostics.Record("webview_core_ready");
 
         View.CoreWebView2.WebMessageReceived -= OnWebMessageReceived;
         View.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
@@ -410,7 +576,13 @@ public sealed class TerminalSession : IDisposable
             if (!e.IsSuccess)
             {
                 navFailed = $"终端页面导航失败 (WebErrorStatus={e.WebErrorStatus})";
+                _diagnostics.Increment(DiagnosticCounter.WebViewInitFailures);
+                _diagnostics.Record("terminal_navigation_failed", "status=" + e.WebErrorStatus);
                 _readyTcs?.TrySetResult(false);
+            }
+            else
+            {
+                _diagnostics.Record("terminal_navigation_completed");
             }
         }
         View.CoreWebView2.NavigationCompleted += OnNav;
@@ -418,10 +590,33 @@ public sealed class TerminalSession : IDisposable
 
         var completed = await Task.WhenAny(_readyTcs.Task, Task.Delay(ReadyTimeoutMs));
         if (completed != _readyTcs.Task)
+        {
+            _diagnostics.Increment(DiagnosticCounter.WebViewInitFailures);
+            _diagnostics.Record("terminal_ready_timeout", "ms=" + ReadyTimeoutMs.ToString(System.Globalization.CultureInfo.InvariantCulture));
             throw new TimeoutException("终端页面加载超时（xterm 未就绪）。请检查 web/terminal.html 与依赖资源。");
+        }
 
         if (!await _readyTcs.Task)
+        {
+            _diagnostics.Increment(DiagnosticCounter.WebViewInitFailures);
+            _diagnostics.Record("terminal_not_ready");
             throw new InvalidOperationException(navFailed ?? "终端页面未能就绪。");
+        }
+    }
+
+    /// <summary>NRP-1：只观测 WebView2 进程故障，不做 Reload/重建，恢复动作留待后续阶段设计。</summary>
+    private void OnWebView2ProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        try
+        {
+            _diagnostics.Increment(DiagnosticCounter.WebView2ProcessFailedEvents);
+            var kind = e.ProcessFailedKind.ToString();
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+                _diagnostics.Increment(DiagnosticCounter.RendererUnresponsiveEvents);
+            _diagnostics.Record("webview_process_failed",
+                "kind=" + kind + ";reason=" + e.Reason);
+        }
+        catch { /* 诊断不得影响 WebView2 事件 */ }
     }
 
     private static bool IsWebView2InitTimeout(Exception ex)
@@ -580,6 +775,7 @@ public sealed class TerminalSession : IDisposable
     {
         if (_connected) Disconnect();
         var attempt = _lifecycle.Begin();   // 已关闭的会话不允许再发起连接
+        BeginConnectionDiagnostics(attempt, DiagnosticBackend.SshNet);
         // 清掉首屏欢迎语 / 上一次会话残留，终端只留给远端真实输出
         ClearScreen();
         _isLocal = false;
@@ -592,12 +788,18 @@ public sealed class TerminalSession : IDisposable
             // await 期间可能已被 Dispose/Disconnect：旧建连结果必须作废，绝不复活已关闭的标签。
             _lifecycle.ThrowIfStale(attempt.Epoch);
         }
-        catch (ConnectionSupersededException) { throw; }
+        catch (ConnectionSupersededException)
+        {
+            _diagnostics.Record("connect_superseded");
+            throw;
+        }
         catch (Exception ex) when (OpenSshFallbackPolicy.CanRetryWithOpenSsh(ex, keyPath, proxy != null)
                                    && LocateOpenSSH() != null)
         {
             // D-005：SSH.NET 与服务器算法不兼容时，改用系统 OpenSSH 走同一私钥重试。
             // 代理路径仍由 EnsureOpenSshSupported 严格拒绝，绝不静默直连。
+            _diagnostics.SetBackend(DiagnosticBackend.OpenSsh);
+            _diagnostics.Record("connect_backend_fallback", "backend=OpenSsh");
             Log.Warn($"SSH 算法协商失败，按 D-005 回退系统 OpenSSH: {ex.Message}", "ssh");
             ProxyConnectionPolicy.EnsureOpenSshSupported(proxy);
             await Task.Run(() => ConnectViaOpenSSH(host, port, user, ExpandKeyPath(keyPath!), attempt, "算法不兼容"));
@@ -605,12 +807,14 @@ public sealed class TerminalSession : IDisposable
         }
         catch (Exception ex)
         {
+            FailConnectionDiagnostics(ex);
             Log.Error($"SSH 认证/握手失败 {user}@{host}:{port}: {ex.Message}", "ssh");
             if (ex.Message.Contains("identification string", StringComparison.OrdinalIgnoreCase))
                 Log.Warn($"SSH 在版本交换前被远端关闭 {user}@{host}:{port}（可能是服务端连接限制或旧连接尚未释放）", "ssh");
             throw;
         }
         _connected = true;
+        FinishConnectionDiagnostics();
         Log.Info($"SSH 握手完成，已连接 {user}@{host}:{port}", "ssh");
         SetStatus($"已连接 {user}@{host}");
         // 不往终端写 [nexshell] connected —— 状态栏已有；终端只留远端 MOTD/提示符。
@@ -627,6 +831,7 @@ public sealed class TerminalSession : IDisposable
     {
         if (_connected) Disconnect();
         var attempt = _lifecycle.Begin();
+        BeginConnectionDiagnostics(attempt, DiagnosticBackend.Local);
         ClearScreen();
         _isLocal = true;
         _host = "localhost";
@@ -642,13 +847,19 @@ public sealed class TerminalSession : IDisposable
             await Task.Run(() => StartLocalShell(attempt));
             _lifecycle.ThrowIfStale(attempt.Epoch);
         }
-        catch (ConnectionSupersededException) { throw; }
+        catch (ConnectionSupersededException)
+        {
+            _diagnostics.Record("connect_superseded");
+            throw;
+        }
         catch (Exception ex)
         {
+            FailConnectionDiagnostics(ex);
             Log.Error($"本机 shell 启动失败: {ex.Message}", "local");
             throw;
         }
         _connected = true;
+        FinishConnectionDiagnostics();
         Log.Info("本机 shell 已就绪", "local");
         SetStatus("本机终端");
         try { ConnectedChanged?.Invoke(this, true); } catch { }
@@ -753,6 +964,8 @@ public sealed class TerminalSession : IDisposable
     /// <summary>并行读 stdout + stderr，按 UTF-8 解码后 base64 推到 xterm（复用 SSH out 通路）。</summary>
     private void LocalReadPump(Process proc)
     {
+        _diagnostics.Increment(DiagnosticCounter.ReadPumpStarted);
+        _diagnostics.Record("read_pump_started", "backend=Local");
         var outs = new[] { proc.StandardOutput.BaseStream, proc.StandardError.BaseStream };
         var threads = new List<Thread>();
         foreach (var stream in outs)
@@ -773,6 +986,9 @@ public sealed class TerminalSession : IDisposable
                         try { n = s.Read(buf, 0, buf.Length); }
                         catch { break; }
                         if (n <= 0) break;
+                        _diagnostics.Increment(DiagnosticCounter.OutputReads);
+                        _diagnostics.Increment(DiagnosticCounter.OutputReadBytes, n);
+                        _diagnostics.RecordDetailed("output_read", "bytes=" + n.ToString(System.Globalization.CultureInfo.InvariantCulture));
                         int c = decoder.GetChars(buf, 0, n, chars, 0, flush: false);
                         var text = c > 0 ? new string(chars, 0, c) : "";
 
@@ -807,6 +1023,8 @@ public sealed class TerminalSession : IDisposable
         {
             try { t.Join(); } catch { }
         }
+        _diagnostics.Increment(DiagnosticCounter.ReadPumpExited);
+        _diagnostics.Record("read_pump_exited", "backend=Local");
         // 双流出空：等进程退，Exited 事件会清 _connected
         try { proc.WaitForExit(500); } catch { }
     }
@@ -823,6 +1041,8 @@ public sealed class TerminalSession : IDisposable
         var expandedKey = keyPath != null ? ExpandKeyPath(keyPath) : null;
         if (expandedKey != null && IsFIDO2Key(expandedKey))
         {
+            _diagnostics.SetBackend(DiagnosticBackend.OpenSsh);
+            _diagnostics.Record("connect_backend_fallback", "backend=OpenSsh");
             ProxyConnectionPolicy.EnsureOpenSshSupported(proxy);
             ConnectViaOpenSSH(host, port, user, expandedKey, attempt, "FIDO2 硬件密钥需交互");
             return;
@@ -832,6 +1052,8 @@ public sealed class TerminalSession : IDisposable
         if (expandedKey != null && OpenSshFallbackPolicy.IsPrivateKeyUnsupported(keyLoadError))
         {
             // D-005：私钥格式/加密方式不被 SSH.NET 支持，交系统 OpenSSH 处理（代理路径严格拒绝）。
+            _diagnostics.SetBackend(DiagnosticBackend.OpenSsh);
+            _diagnostics.Record("connect_backend_fallback", "backend=OpenSsh");
             ProxyConnectionPolicy.EnsureOpenSshSupported(proxy);
             Log.Warn($"私钥 {expandedKey} 不受 SSH.NET 支持，按 D-005 回退系统 OpenSSH", "ssh");
             ConnectViaOpenSSH(host, port, user, expandedKey, attempt, "私钥格式不受 SSH.NET 支持");
@@ -859,7 +1081,6 @@ public sealed class TerminalSession : IDisposable
                 ssh = null; // 所有权已转给字段，finally 不再 Dispose
                 shell = null;
 
-                CacheChannelReflection(_shell!);
                 EnsureIoPipelines();
 
                 _readThread = new Thread(ReadPump) { IsBackground = true, Name = "ssh-read-pump" };
@@ -882,6 +1103,8 @@ public sealed class TerminalSession : IDisposable
     {
         var shell = _shell;
         if (shell == null) return;
+        _diagnostics.Increment(DiagnosticCounter.ReadPumpStarted);
+        _diagnostics.Record("read_pump_started", "backend=SshNet");
         var buf = new byte[4096];
         // 跨 read 块保持多字节 UTF-8 状态，避免中文/emoji 被截断成 U+FFFD。
         var decoder = Encoding.UTF8.GetDecoder();
@@ -894,6 +1117,9 @@ public sealed class TerminalSession : IDisposable
             {
                 int n = shell.Read(buf, 0, buf.Length);
                 if (n <= 0) break;
+                _diagnostics.Increment(DiagnosticCounter.OutputReads);
+                _diagnostics.Increment(DiagnosticCounter.OutputReadBytes, n);
+                _diagnostics.RecordDetailed("output_read", "bytes=" + n.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 int c = decoder.GetChars(buf, 0, n, chars, 0, flush: false);
                 var text = c > 0 ? new string(chars, 0, c) : "";
 
@@ -924,34 +1150,20 @@ public sealed class TerminalSession : IDisposable
         }
         finally
         {
+            _diagnostics.Increment(DiagnosticCounter.ReadPumpExited);
+            _diagnostics.Record("read_pump_exited", "backend=SshNet");
             View.Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (_connected)
                 {
                     _connected = false;
+                    _diagnostics.LifecycleState = "Quarantined";
                     Log.Info($"SSH 连接关闭 {_user}@{_host}:{_port}", "ssh");
                     SetStatus("连接已关闭");
                     // 不往终端写 [nexshell] session closed —— 状态栏已有。
                     ConnectedChanged?.Invoke(this, false);
                 }
             }));
-        }
-    }
-
-    private void CacheChannelReflection(ShellStream shell)
-    {
-        try
-        {
-            var f = typeof(ShellStream).GetField("_channel",
-                BindingFlags.NonPublic | BindingFlags.Instance);
-            _channel = f?.GetValue(shell);
-            _windowChange = _channel?.GetType().GetMethod("SendWindowChangeRequest",
-                new[] { typeof(uint), typeof(uint), typeof(uint), typeof(uint) });
-        }
-        catch
-        {
-            _channel = null;
-            _windowChange = null;
         }
     }
 
@@ -962,7 +1174,12 @@ public sealed class TerminalSession : IDisposable
     {
         string json;
         try { json = e.TryGetWebMessageAsString(); }
-        catch { return; }
+        catch (Exception ex)
+        {
+            _diagnostics.Increment(DiagnosticCounter.BridgeExceptions);
+            _diagnostics.Record("bridge_read_failed", DiagnosticText.ExceptionSummary(ex));
+            return;
+        }
         if (string.IsNullOrEmpty(json)) return;
 
         try
@@ -973,10 +1190,11 @@ public sealed class TerminalSession : IDisposable
             switch (t)
             {
                 case "in":
+                    if (!IsActiveDiagnosticTarget()) ObserveInputTargetMismatch();
                     if (root.TryGetProperty("d", out var dv))
                     {
                         var data = dv.GetString();
-                        if (!string.IsNullOrEmpty(data)) WriteInput(data);
+                        if (!string.IsNullOrEmpty(data)) WriteInput(data, DiagnosticInputSource.Xterm);
                     }
                     break;
 
@@ -1000,6 +1218,8 @@ public sealed class TerminalSession : IDisposable
 
                 case "ready":
                     // 页面 listener 已挂上：冲刷 ready 前积压的 out/status，并兜底重发 theme。
+                    _diagnostics.AdvancePageEpoch();
+                    _diagnostics.Record("bridge_ready", "pending=" + _pendingMsgs.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
                     FlushPendingMessages();
                     if (_pendingSchemeJson != null) SendRawToTerm("{\"t\":\"theme\",\"theme\":" + _pendingSchemeJson + "}");
                     if (_pendingFocus) FocusWhenReady();
@@ -1007,64 +1227,114 @@ public sealed class TerminalSession : IDisposable
                     break;
             }
         }
-        catch
+        catch (Exception ex)
         {
+            _diagnostics.Increment(DiagnosticCounter.BridgeExceptions);
+            _diagnostics.Record("bridge_message_invalid", DiagnosticText.ExceptionSummary(ex));
             // 非法消息忽略。
         }
     }
 
     /// <summary>把输入写入当前 shell；返回 false 表示未真正入队/写入，调用方不得当作发送成功。</summary>
-    private bool WriteInput(string data)
+    private bool WriteInput(string data, DiagnosticInputSource source)
     {
-        if (!_connected || string.IsNullOrEmpty(data)) return false;
+        _diagnostics.Increment(DiagnosticCounter.InputEvents);
+        if (!_connected || string.IsNullOrEmpty(data))
+        {
+            _diagnostics.Increment(DiagnosticCounter.InputRejected);
+            return false;
+        }
         var bytes = Encoding.UTF8.GetBytes(data);
+        _diagnostics.RecordDetailed("input_received",
+            "source=" + source + ";bytes=" + bytes.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (_serialWriter != null)
         {
-            if (_serialWriter.EnqueueInput(bytes)) return true;
-            MarkSessionUnavailable("终端输入队列已关闭");
+            var accepted = _serialWriter.EnqueueInput(bytes, out var status);
+            if (accepted) return true; // 仅表示 Pending（已入队），不代表已写出/远端已执行
+            _diagnostics.Increment(DiagnosticCounter.InputRejected);
+            if (status == InputEnqueueStatus.RejectedClosed)
+            {
+                MarkSessionUnavailable("终端输入队列已关闭");
+            }
+            // RejectedFull：writer 已通过 onInputRejected 明确上报；不误判为连接断开（NRP-R001/R003）。
             return false;
         }
         WriteRawInputBytes(bytes);
         return _connected;
     }
 
-    private void WriteRawInputBytes(byte[] bytes)
+    /// <summary>实际写入后端。countWrite=false 仅由串行写入 worker 使用，避免重复计数。</summary>
+    private void WriteRawInputBytes(byte[] bytes, bool countWrite = true)
     {
         if (!_connected || bytes.Length == 0) return;
+        if (countWrite) _diagnostics.Increment(DiagnosticCounter.WriteStarted);
         try
         {
             // 本机 shell：写 stdin
             if (_isLocal)
             {
                 var stdin = _localStdin;
-                if (stdin == null) { MarkSessionUnavailable("本机 shell 输入流缺失"); return; }
+                if (stdin == null)
+                {
+                    if (countWrite) { _diagnostics.Increment(DiagnosticCounter.WriteUnknown); _diagnostics.Record("write_unknown", "backend=Local;reason=stream_missing"); }
+                    MarkSessionUnavailable("本机 shell 输入流缺失");
+                    return;
+                }
                 stdin.Write(bytes, 0, bytes.Length);
                 stdin.Flush();
+                if (countWrite) CompleteRawWrite(bytes.Length);
                 return;
             }
             // FIDO2/OpenSSH 会话：写 ssh.exe stdin
             if (_isOpenSSH)
             {
                 var stdin = _ossStdin;
-                if (stdin == null) { MarkSessionUnavailable("OpenSSH 输入流缺失"); return; }
+                if (stdin == null)
+                {
+                    if (countWrite) { _diagnostics.Increment(DiagnosticCounter.WriteUnknown); _diagnostics.Record("write_unknown", "backend=OpenSsh;reason=stream_missing"); }
+                    MarkSessionUnavailable("OpenSSH 输入流缺失");
+                    return;
+                }
                 stdin.Write(bytes, 0, bytes.Length);
                 stdin.Flush();
+                if (countWrite) CompleteRawWrite(bytes.Length);
                 return;
             }
             var shell = _shell;
-            if (shell == null) { MarkSessionUnavailable("SSH shell 通道缺失"); return; }
+            if (shell == null)
+            {
+                if (countWrite) { _diagnostics.Increment(DiagnosticCounter.WriteUnknown); _diagnostics.Record("write_unknown", "backend=SshNet;reason=channel_missing"); }
+                MarkSessionUnavailable("SSH shell 通道缺失");
+                return;
+            }
             shell.Write(bytes, 0, bytes.Length);
             shell.Flush();
+            if (countWrite) CompleteRawWrite(bytes.Length);
         }
         catch (Exception ex)
         {
+            if (countWrite)
+            {
+                _diagnostics.Increment(DiagnosticCounter.WriteFailed);
+                _diagnostics.Record("write_failed", DiagnosticText.ExceptionSummary(ex));
+            }
             // 写入失败就是连接失活信号；不再静默吞掉，否则命令框会表现为无响应。
             MarkSessionUnavailable("终端写入失败: " + ex.Message);
         }
     }
 
+    private void CompleteRawWrite(int byteCount)
+    {
+        _diagnostics.Increment(DiagnosticCounter.WriteCompleted);
+        _diagnostics.RecordDetailed("write_completed",
+            "bytes=" + byteCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
     /// <summary>命令板用：把一段文本发送到当前 shell；返回是否真正入队/写入。</summary>
-    public bool SendText(string data) => WriteInput(data);
+    public bool SendText(string data) => WriteInput(data, DiagnosticInputSource.CommandPanel);
+
+    /// <summary>命令框/快捷键用：记录发送来源后走同一输入链路。</summary>
+    internal bool SendCommandBoxText(string data) => WriteInput(data, DiagnosticInputSource.CommandBox);
 
     /// <summary>
     /// 一次性远端命令执行（独立通道，不干扰交互式 PTY shell）：工具面板/监控侧栏/系统信息用。
@@ -1534,6 +1804,9 @@ public sealed class TerminalSession : IDisposable
     /// </summary>
     private void OpenSSHReadPump(Process proc)
     {
+        _diagnostics.SetBackend(DiagnosticBackend.OpenSsh);
+        _diagnostics.Increment(DiagnosticCounter.ReadPumpStarted);
+        _diagnostics.Record("read_pump_started", "backend=OpenSsh");
         var stderrBuf = new byte[64 * 1024];
         var stderrLen = 0;
         var hadOutput = false;
@@ -1553,6 +1826,9 @@ public sealed class TerminalSession : IDisposable
                     catch { break; }
                     if (n <= 0) break;
                     hadOutput = true;
+                    _diagnostics.Increment(DiagnosticCounter.OutputReads);
+                    _diagnostics.Increment(DiagnosticCounter.OutputReadBytes, n);
+                    _diagnostics.RecordDetailed("output_read", "bytes=" + n.ToString(System.Globalization.CultureInfo.InvariantCulture));
                     int c = decoder.GetChars(buf, 0, n, chars, 0, flush: false);
                     var text = c > 0 ? new string(chars, 0, c) : "";
 
@@ -1606,6 +1882,8 @@ public sealed class TerminalSession : IDisposable
         errThread.Start();
         try { outThread.Join(); } catch { }
         try { errThread.Join(); } catch { }
+        _diagnostics.Increment(DiagnosticCounter.ReadPumpExited);
+        _diagnostics.Record("read_pump_exited", "backend=OpenSsh");
         try { proc.WaitForExit(500); } catch { }
         // 连接失败诊断：stdout 从未有数据（无 MOTD/提示符）且进程已退出 → 把 ssh 报错推给终端。
         if (!hadOutput)
@@ -1851,17 +2129,32 @@ public sealed class TerminalSession : IDisposable
         SendPtyResizeSync(cols, rows);
     }
 
+    /// <summary>
+    /// PTY 尺寸同步（NRP-R006）：改用 SSH.NET 2026.0.1 公开 ShellStream.ChangeWindowSize，
+    /// 彻底移除对私有字段 _channel 的反射依赖；失败记录诊断，不再静默吞掉。
+    /// 注意：OpenSSH / 本机 shell 后端不经过本方法（其尺寸由进程环境/终端自身处理）。
+    /// </summary>
     private void SendPtyResizeSync(uint cols, uint rows)
     {
         if (!_connected || cols == 0 || rows == 0) return;
-        var ch = _channel;
-        var wc = _windowChange;
-        if (wc == null || ch == null) return;
+        var shell = _shell;
+        if (shell == null)
+        {
+            _diagnostics.Increment(DiagnosticCounter.ResizeFailed);
+            _diagnostics.Record("resize_failed", "reason=shell_missing");
+            return;
+        }
         try
         {
-            wc.Invoke(ch, new object[] { cols, rows, 0u, 0u });
+            shell.ChangeWindowSize(cols, rows, 0, 0);
+            _diagnostics.Increment(DiagnosticCounter.ResizeCompleted);
         }
-        catch { /* PTY resize 失败不致命 */ }
+        catch (Exception ex)
+        {
+            _diagnostics.Increment(DiagnosticCounter.ResizeFailed);
+            _diagnostics.Record("resize_failed", DiagnosticText.ExceptionSummary(ex));
+            // resize 失败不致命，但必须可观测（NRP-R006 验收：失败有诊断）。
+        }
     }
 
     private void EnsureIoPipelines()
@@ -1871,11 +2164,13 @@ public sealed class TerminalSession : IDisposable
         _sessionDisconnectCts = new CancellationTokenSource();
 
         try { _serialWriter?.Dispose(); } catch { }
-        _serialWriter = new TerminalSerialWriter(WriteRawInputBytes, SendPtyResizeSync,
-            ex => MarkSessionUnavailable("终端串行写入失败: " + ex.Message));
+        _serialWriter = new TerminalSerialWriter(bytes => WriteRawInputBytes(bytes, countWrite: false), SendPtyResizeSync,
+            ex => MarkSessionUnavailable("终端串行写入失败: " + ex.Message), _diagnostics,
+            reason => ReportInputRejected(reason));
 
         try { _outputBatcher?.Dispose(); } catch { }
-        _outputBatcher = new TerminalOutputBatcher(ScheduleUiOutputDrain);
+        _outputBatcher = new TerminalOutputBatcher(ScheduleUiOutputDrain, diagnostics: _diagnostics,
+            onDesync: dropped => ReportTerminalDesync(dropped));
     }
 
     private void EnqueueOutputBytes(byte[] utf8Bytes)
@@ -1926,8 +2221,12 @@ public sealed class TerminalSession : IDisposable
             if (!_jsReady)
             {
                 if (_pendingMsgs.Count >= PendingMsgCap)
+                {
                     _pendingMsgs.RemoveAt(0);
+                    _diagnostics.Record("bridge_pending_overflow", "cap=" + PendingMsgCap.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                }
                 _pendingMsgs.Add(payload);
+                _diagnostics.ObserveMax(DiagnosticCounter.OutputPendingMessages, _pendingMsgs.Count);
                 return;
             }
         }
@@ -1951,19 +2250,31 @@ public sealed class TerminalSession : IDisposable
     {
         var core = View.CoreWebView2;
         if (core == null) return;
-        try { core.PostWebMessageAsString(payload); }
-        catch { /* 页面销毁/导航中忽略 */ }
+        try
+        {
+            core.PostWebMessageAsString(payload);
+            _diagnostics.Increment(DiagnosticCounter.OutputBridgePosts);
+        }
+        catch (Exception ex)
+        {
+            _diagnostics.Increment(DiagnosticCounter.OutputBridgeFailures);
+            _diagnostics.Record("bridge_post_failed", DiagnosticText.ExceptionSummary(ex));
+            /* 页面销毁/导航中忽略 */
+        }
     }
 
 
     private void FocusWhenReady()
     {
+        _diagnostics.Increment(DiagnosticCounter.FocusRestoreCalls);
         if (!_jsReady)
         {
             _pendingFocus = true;
+            _diagnostics.Record("focus_restore", "deferred=true");
             return;
         }
         _pendingFocus = false;
+        _diagnostics.RecordDetailed("focus_restore", "deferred=false");
         try { _ = View.CoreWebView2?.ExecuteScriptAsync("window.pixFocus && window.pixFocus();"); }
         catch { /* 页面销毁/导航中忽略 */ }
     }
@@ -2012,6 +2323,9 @@ public sealed class TerminalSession : IDisposable
     public void Disconnect()
     {
         bool was;
+        _diagnostics.Increment(DiagnosticCounter.DisconnectCalls);
+        _diagnostics.LifecycleState = "Closing";
+        _diagnostics.Record("disconnect_begin");
         // 与后台建连的「发布资源」互斥：先使在途尝试失效，再拆除本会话的全部资源。
         lock (_lifecycle.SyncRoot)
         {
@@ -2064,11 +2378,12 @@ public sealed class TerminalSession : IDisposable
             try { _ssh?.Dispose(); } catch { }
             _shell = null;
             _ssh = null;
-            _channel = null;
-            _windowChange = null;
+            Interlocked.Exchange(ref _terminalDesynced, 0);
             _isLocal = false;
             // 禁止在 UI 线程同步 Join(2000) 造成关签冻结；流关闭后由后台读泵自行收尾。
             _readThread = null;
+            _diagnostics.LifecycleState = "Quarantined";
+            _diagnostics.Record("disconnect_quarantined", "state=Quarantined");
         }
         // 事件回调可能重入会话/UI，必须放在锁外。
         if (was)
@@ -2082,6 +2397,8 @@ public sealed class TerminalSession : IDisposable
     /// <summary>关闭 tab 时调用：断开 SSH 并释放 WebView2。</summary>
     public void Dispose()
     {
+        _diagnostics.Increment(DiagnosticCounter.DisposeCalls);
+        _diagnostics.Record("dispose_begin");
         Disconnect();
         _lifecycle.Dispose();   // 此后 Begin() 拒绝任何新连接尝试
         _pass = "";
@@ -2092,6 +2409,7 @@ public sealed class TerminalSession : IDisposable
             if (View.CoreWebView2 != null)
             {
                 View.CoreWebView2.WebMessageReceived -= OnWebMessageReceived;
+                View.CoreWebView2.ProcessFailed -= OnWebView2ProcessFailed;
                 View.CoreWebView2.ContextMenuRequested -= OnContextMenuRequested;
             }
         }
@@ -2099,5 +2417,7 @@ public sealed class TerminalSession : IDisposable
         try { View.SizeChanged -= OnViewSizeChanged; } catch { }
         _fitTimer?.Stop();
         try { View.Dispose(); } catch { }
+        _diagnostics.LifecycleState = "Quarantined";
+        _diagnostics.Record("dispose_quarantined", "state=Quarantined");
     }
 }

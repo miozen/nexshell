@@ -1,5 +1,20 @@
 # 当前开发计划
 
+## NRP 可靠性专项（NexShell Reliability Program）
+
+- **当前阶段**：**NRP-2 — 终端输入输出可靠性整改（进行中）**。用户 2026-12-18 授权在 GUI 基线缺失下进入 NRP-2（D-NRP-26），以源码证据 + 自动化测试 + Release 构建为主要验证手段，后续构建发现问题再处理。NRP-1B 隔离环境已就绪（`NRP1B_SMOKE_OK`），但 GUI 诊断运行验收与整改前基线未采集，保持 `Not Executed / Pending GUI`，不标通过。
+- **NRP-0**：有条件通过（D-NRP-01），audit 文档已按 NRP-0R 复核修订；基线 `dev` @ `0c62b87`（HEAD 未变），审计证据保留未覆盖。
+- **NRP-0R**：补充修订完成，用户已通过审阅并正式结束该阶段（D-NRP-21）；不再扩大参考项目研究。
+- **NRP-1**：基础诊断体系已实现并通过自动化验证；用户有条件通过（D-NRP-22），实际诊断运行验收纳入 NRP-1B 首个检查关口。自动化：125/125 测试通过；Release 构建 0 警告 0 错误。
+- **NRP-1B（本轮）**：决策 D-NRP-20～25 已落账。**隔离测试环境已由用户在外部 PowerShell 搭建并通过回环自检**（`NRP1B_SMOKE_OK`，账户 `nrp1b_test`，端口 `127.0.0.1:22222`，系统 sshd(22) 未受影响；修复了 PS5.1 编码、`/run/sshd`、sshd 绝对路径、权限/进程判据、locked 账户认证共 5 个脚本缺陷）。但**本会话仍无桌面控制能力**，GUI 冒烟、诊断运行验收（D-NRP-22 首关口）与整改前基线 T19/T20/T21/T23/T25/T26/T27 待用户在 NexShell 中人工采集，标记 `Not Executed / Pending GUI`，不标记通过。详见 `docs/reliability/NRP_1B_*`。
+- **决策**：D-NRP-01～26 已落实至 DECISIONS.md；D-NRP-20 连续对话/增量协作，D-NRP-21 结束 NRP-0R，D-NRP-22 NRP-1 有条件通过+运行验收纳入 NRP-1B 首关口，D-NRP-23 授权 NRP-1B，D-NRP-24 允许必要诊断/文档修正，D-NRP-25 NRP-1B 后停止并审阅门禁，D-NRP-26 放宽该门禁、授权 GUI 基线缺失下进入 NRP-2（ACK/焦点/发布门禁不变）。
+- **修订后风险统计**：未关闭 15 项 = P1 7（R001/002/003/004/005/007/012）+ P2 8（R006/008/009/010/011/013/015/**R016 新增**）；Resolved 1（R014）。证据状态：Code-Confirmed 12 / Suspected 3（R007/R013/R016）/ Reproduced 0。NRP-1B 未产生新的实测证据，统计不变。
+- **R016**：终端焦点、输入路由及标签切换输入目标错误，P2/Suspected；NRP-1 已增加观测计数，未改焦点行为；NRP-1B GUI 验证受环境限制未采集，仍不预设为 A/B 根因。
+- **关键新证据**：SSH.NET 2026.0.1 底层 I/O 不能靠 token 真正取消；WINDOW_ADJUST 不等应用消费，暂停 Read 不形成端到端背压；本地 xterm.js 为 6.0.0，`write(data, callback)` 仅表示解析完成；Tabby FlowControl 不传播到 SSH 后端；WebView2 SDK ≠ Runtime，`ProcessFailed` 仅做观测。NRP-1B 实测数据尚未采集，以上仍为源码/文档级证据。
+- **整改路线**：NRP-0 → NRP-0R → NRP-1（诊断，已实现）→ NRP-1B（隔离环境+基线，本阶段进行中/环境受限）→ NRP-2（终端 I/O）→ NRP-3（连接与生命周期）→ NRP-4（辅助/SFTP 验证）→ NRP-5（故障注入/回归）→ NRP-6（Codex 独立审查）→ NRP-7（稳定版验收）。
+- **A/B 故障**：仍未复现、未确认根因；NRP-1 只提供定位信息，不代表故障已解决。
+- **下一步**：执行 NRP-2 终端输入输出整改（R006 公开 resize API、R001 有界输入队列、R002 resize 解耦、R003 输入状态语义、R004 消除静默丢弃+失同步上报，ACK 仍暂缓）。完成后增量/全量构建与自动化测试，更新风险台账。GUI 基线与实机验收（D-NRP-22 首关口）仍 `Not Executed / Pending GUI`，后续构建/使用发现问题按新切片登记。NRP-7 验收通过前不发布 0.2.2。未提交、未推送。
+
 ## Current Phase
 
 NexShell 新仓库已完成干净起步，工作树仅含 Windows 端；P1 数据安全、UI 闭环、回退与监控修复均已包含，首次发布 `v0.2.1` 已完成。`dev` 已包含连接管理器 UX 改造、S4 会话健康修复、S5 重复关闭按钮清理、S6 布局/占位清理与 S7 分组显示/内存单位修复；人工 GUI 冒烟用户已确认通过，暂不合并 `main` 以免触发 `0.2.2`。
@@ -34,11 +49,13 @@ NexShell 新仓库已完成干净起步，工作树仅含 Windows 端；P1 数�
 
 ## Validation
 
-- `dotnet build win/NexShell.csproj -c Release`
-- `dotnet test win/tests/NexShell.Tests.csproj -c Release`
-- `bash scripts/check-product-version.sh`
-- 全仓库无旧品牌字符串匹配；新仓库无 `mac/` 与 macOS CI
+- NRP-1 本轮实跑：`dotnet build win/NexShell.csproj --configuration Release --framework net10.0-windows --runtime win-x64 --nologo`（0 警告 / 0 错误）
+- NRP-1 本轮实跑：`dotnet test win/tests/NexShell.Tests.csproj --configuration Release --nologo`（125/125 通过）
+- NRP-1 本轮实跑：`git diff --check`（通过）
+- NRP-2 本轮实跑：`dotnet build win/NexShell.csproj -c Release -f net10.0-windows -r win-x64 --nologo`（0 错误 / 0 警告）；`dotnet test win/tests/NexShell.Tests.csproj -c Release --nologo`（133/133，原 125 + 新增 8）；`git diff --check` 与 `check-product-version.sh` 通过
+- 历史验证命令：`dotnet build win/NexShell.csproj -c Release`、`dotnet test win/tests/NexShell.Tests.csproj -c Release`、`bash scripts/check-product-version.sh`
+- 历史检查：全仓库无旧品牌字符串匹配；新仓库无 `mac/` 与 macOS CI
 
 ## Next Action
 
-S0-S7 均已实施并完成本地自动化验证，人工 GUI 冒烟用户已确认通过；下一步等待用户确认把 `dev` 合并到 `main` 触发 `0.2.2` 发布。后续推送仅到 `origin`（`miozen/nexshell`），旧仓库 push 保持禁用。
+用户已授权进入 NRP-1B（D-NRP-23）。当前阻塞于两项环境前置条件：`wsl.exe` 被安全策略黑名单拦截、本会话无桌面控制工具；二者未就绪前，GUI 冒烟、诊断运行验收、WSL sshd 搭建与整改前基线均为 `Environment-Limited / Not Executed`。解除限制后按 `scripts/nrp1b/` 一键脚本采集，通过诊断运行验收关口后再进入基线测试。不进入 NRP-2/3、不执行 NRP-5、不合并 `main`、不 bump 版本、不发布 `0.2.2`、不 commit/push。

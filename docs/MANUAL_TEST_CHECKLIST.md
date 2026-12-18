@@ -308,3 +308,22 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **S7-G1** | 编辑主机的分组框为空，切换分组后也不显示当前值 | 为可编辑分组框补 `PART_EditableTextBox` 暗色模板，并在填充分组后同时设置 `SelectedItem` 与 `Text` | `dotnet build -c Release` 0/0；源码复核 | `Passed`（本地自动化验证） |
 | **S7-M1** | 实时监控内存无论大小都显示 G（如 `597.1G/1G`） | 内存与交换均改为按 MB 阈值自适应：小于 1024 MB 显示 M，否则显示 G | `awk` 样例验证 `607.0M/1.0G`、`560.0M/1.0G`；新增单元测试断言自适应格式 | `Passed`（本地自动化验证） |
+
+---
+
+## 十六、NRP-1 基础诊断体系覆盖记录（2026-12-17）
+
+- **验证基线**：`dotnet build win/NexShell.csproj --configuration Release --framework net10.0-windows --runtime win-x64 --nologo` 0 警告 / 0 错误；`dotnet test win/tests/NexShell.Tests.csproj --configuration Release --nologo` 125/125 通过；`git diff --check` 通过。
+- **覆盖分类原则**：自动化单元测试与构建已完成；真实 SSH 协议、A/B 故障复现和 GUI 观察不在本轮自动化范围内，保持 `Not Executed`。
+
+| 编号 | 覆盖项 | 分类 | 验证方式/命令 | 状态 |
+| :--- | :--- | :--- | :--- | :--- |
+| **NRP1-U1** | 事件环固定容量与顺序、并发计数、峰值 CAS、Epoch 关联、脱敏、单调时钟 | 自动化单元测试 | `dotnet test win/tests/NexShell.Tests.csproj -c Release` | `Passed` |
+| **NRP1-U2** | 输入入队/写入/输出丢弃/队列峰值计数与生命周期 Epoch | 自动化单元测试 | 同上；`DiagnosticsTests.cs` 9 项新增测试 | `Passed` |
+| **NRP1-U3** | 快照 JSON 写入、本地目录、最多保留 5 份 | 自动化单元测试 | 同上；测试使用隔离临时目录 | `Passed` |
+| **NRP1-B1** | 生产构建 Release / net10.0-windows / win-x64 | 自动化构建 | `dotnet build win/NexShell.csproj -c Release -f net10.0-windows -r win-x64` | `Passed` |
+| **NRP1-S1** | 差异空白与换行检查 | 静态检查 | `git diff --check` | `Passed` |
+| **NRP1-H1** | 「帮助 → 生成诊断快照…」可打开并生成 JSON | 人工 GUI 冒烟 | 从 `D:\20_Projects\pixshell\win\bin\Release\net10.0-windows\win-x64\NexShell.exe` 启动并操作菜单 | `Not Executed` |
+| **NRP1-H2** | `NEXSHELL_DIAGNOSTICS_VERBOSE=1` 后详细事件进入快照 | 人工 GUI 冒烟 | 设置环境变量后启动，复现输入输出，生成快照并查看 `RecentEvents` | `Not Executed` |
+| **NRP1-I1** | WSL sshd 隔离环境中的 SSH/SFTP 真实协议与故障注入基线 | 隔离集成测试 | NRP-1B 执行 | `Not Executed / NRP-1B` |
+| **NRP1-P1** | A/B 类偶发故障复现与定位 | 生产/用户现场 | 用户现场出现时使用 `NRP_01_DIAGNOSTICS_GUIDE.md` 采集快照 | `Not Reproduced` |

@@ -50,6 +50,8 @@ term.loadAddon(fit);
 term.open(document.getElementById('terminal-container'));
 
 const bridge = (window.chrome && window.chrome.webview) ? window.chrome.webview : null;
+// NRP-1：仅聚合计数，不记录输入/输出正文，不参与 ACK、渲染调度或重发。
+const diag = { out: 0, writes: 0, parsed: 0, failed: 0 };
 function post(obj) {
   if (bridge) bridge.postMessage(JSON.stringify(obj));
 }
@@ -88,7 +90,15 @@ if (bridge) {
     let msg;
     try { msg = JSON.parse(e.data); } catch { return; }
     if (msg.t === 'out') {
-      term.write(b64ToStr(msg.d));
+      diag.out++;
+      try {
+        const text = b64ToStr(msg.d);
+        diag.writes++;
+        // callback 只用于观测 xterm.js 解析完成；不做 ACK、不阻塞后续写入。
+        term.write(text, () => { diag.parsed++; });
+      } catch (err) {
+        diag.failed++;
+      }
     } else if (msg.t === 'status') {
       term.write('\r\n\x1b[90m[nexshell] ' + msg.d + '\x1b[0m\r\n');
     } else if (msg.t === 'theme' && msg.theme) {
@@ -132,6 +142,10 @@ window.pixSetFontSize = function (size) {
 };
 window.pixFocus = function () { term.focus(); doFit(); };
 window.pixFit = doFit;
+// 由 C# 在用户主动生成快照时读取；返回值只有数字计数。
+window.pixDiagSnapshot = function () {
+  return { out: diag.out, writes: diag.writes, parsed: diag.parsed, failed: diag.failed };
+};
 
 doFit();
 post({ t: 'ready' });

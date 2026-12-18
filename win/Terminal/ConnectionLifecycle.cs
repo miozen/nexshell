@@ -29,6 +29,12 @@ public sealed class ConnectionLifecycle
     /// <summary>发布/拆除会话资源时必须持有的互斥锁（调用方不得在锁内触发事件回调）。</summary>
     public object SyncRoot => _syncRoot;
 
+    /// <summary>当前代次（只读，供诊断关联；不改变代次语义）。</summary>
+    public int Epoch
+    {
+        get { lock (_syncRoot) return _epoch; }
+    }
+
     /// <summary>开始一次新的连接尝试；已释放的会话不允许再发起连接。</summary>
     public ConnectionAttempt Begin()
     {
