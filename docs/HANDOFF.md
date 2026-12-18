@@ -29,6 +29,7 @@
   - NRP-3 可判定释放子集后：`dotnet build win/NexShell.csproj -c Release -f net10.0-windows -r win-x64 --nologo` 0 错误 / 0 警告；`dotnet test win/tests/NexShell.Tests.csproj -c Release --nologo` **137/137**（原 133 + 新增 4 项 `Nrp3LifecycleTests`）；`git diff --check` 通过（R010 消除 CTS/Semaphore 竞争、worker 退出可判定；R011 后台观测释放不虚报 Released）
   - NRP-3 补充 R007 半开判定后：`dotnet build win/NexShell.csproj -c Release -f net10.0-windows -r win-x64 --nologo` 0 错误 / 0 警告；`dotnet test win/tests/NexShell.Tests.csproj -c Release --nologo` **141/141**（原 137 + 新增 4 项 `Nrp3HalfOpenTests`）；`git diff --check` 通过
   - 会话恢复复核（2026-12-18）：在 `2055565` 上复跑上述 Release 构建（0 错误 / 0 警告）、全量测试（141/141）与 `git diff --check`（通过），与 Handoff 记录一致
+  - CI flaky 修复（2026-12-18，GitHub Actions run 50198970737）：`Nrp3HalfOpenTests.SnapshotReportsUnknownByDefaultAndSuspectedWithThreshold` 因依赖真实时间流逝（本地 >1ms 偶发通过、CI <1ms 失败）导致 dev 构建失败。根因为测试缺陷非产品逻辑；`SessionDiagnostics` 新增 internal `ObserveNetworkActivityAt(long)` 显式时间戳注入点（无参版本委托，行为等价），测试改注入确定性 100 秒前时间戳。修复后构建 0/0、全量 141/141 连续 3 次通过。详见 `NRP_00_TEST_MATRIX.md` R007 节后
 - **Validation Pending / Environment-Limited**:
   - 人工 GUI 冒烟：**用户 2026-12-17 确认逐项检查暂未发现问题，全部视为通过**；后续新问题按新切片登记，不再保留长期待办（见 [MANUAL_TEST_CHECKLIST.md](MANUAL_TEST_CHECKLIST.md) 第八至十五节）
   - 隔离 sshd 回环：NRP-1B 已在 WSL Ubuntu 安装 `openssh-server`，独立端口 22222 自检通过（`NRP1B_SMOKE_OK`）；代理 / 旧算法协议回环仍 `Environment-Limited`

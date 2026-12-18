@@ -71,6 +71,23 @@
 
 > 半开判定为纯逻辑、无副作用（不自动断连/重连/发命令）；真实半开场景 T02/T03/T04/T05/T23 需故障注入 + GUI，`Not Executed / Environment-Limited`，已列明于 `NRP_MANUAL_TEST_PENDING.md`。
 
+### CI flaky 修复：SnapshotReportsUnknownByDefaultAndSuspectedWithThreshold（2026-12-18）
+
+```
+背景：GitHub Actions run 50198970737（dev）141 项中 1 项失败：
+  Nrp3HalfOpenTests.SnapshotReportsUnknownByDefaultAndSuspectedWithThreshold
+  Expected "SuspectedHalfOpen"，Actual "Active"。
+根因：测试缺陷（非产品逻辑）。原测试调用 ObserveNetworkActivity() 后立即 CreateSnapshot()，
+  依赖两者之间的真实时间流逝使 idle >= 1ms。本地因 JIT/调度偶发 >1ms 通过，CI 更快时 <1ms 失败。
+  注释声称"伪造 1e9 tick 差"但代码从未真正注入时间差；上次修复只改了另一测试用例，遗漏此项。
+修复：
+  - SessionDiagnostics 新增 internal ObserveNetworkActivityAt(long timestamp) 显式时间戳注入点，
+    无参 ObserveNetworkActivity() 委托给它（生产行为完全等价，不改变判定逻辑）。
+  - 测试改为注入确定性的 100 秒前时间戳（按 Stopwatch.Frequency 换算），消除对机器速度的依赖。
+验证：构建 0/0；定向测试 4/4；全量 141/141 连续 3 次通过（783–964ms）；git diff --check 通过（仅 LF/CRLF 提示）。
+影响面：仅测试稳定性 + 一个 internal 注入方法；不涉及 A/B 故障、风险状态或任何暂缓项的门禁。
+```
+
 ## 2. NRP-0 历史定向测试（非本轮结果）
 
 > **口径声明**：本节记录的是 **NRP-0 审计当时**执行的定向测试，仅作为历史审计证据；不是 NRP-0R 补充修订或 NRP-1 本轮测试结果。NRP-1 本轮实际结果见 `NRP_01_EXECUTION_REPORT.md`。

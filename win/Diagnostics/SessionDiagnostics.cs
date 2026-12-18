@@ -53,9 +53,15 @@ public sealed class SessionDiagnostics
     /// NRP-R007：记录一次真实网络读写活动（读泵收到字节 / 写入成功），用于半开诊断判定。
     /// 仅更新单调时间戳并计数，不参与连接状态机、不触发任何动作。
     /// </summary>
-    public void ObserveNetworkActivity()
+    public void ObserveNetworkActivity() => ObserveNetworkActivityAt(DiagnosticClock.Now());
+
+    /// <summary>
+    /// 以显式单调时间戳记录一次网络活动。生产路径请用无参的 ObserveNetworkActivity()。
+    /// 供需要确定性时间基准的调用方/测试注入历史时间戳；仅更新时间戳并计数，无副作用。
+    /// </summary>
+    internal void ObserveNetworkActivityAt(long timestamp)
     {
-        Interlocked.Exchange(ref _lastNetworkActivity, DiagnosticClock.Now());
+        Interlocked.Exchange(ref _lastNetworkActivity, timestamp);
         Increment(DiagnosticCounter.NetworkActivityObservations);
     }
 
