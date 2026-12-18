@@ -13,7 +13,7 @@
 - **关键新证据**：SSH.NET 2026.0.1 底层 I/O 不能靠 token 真正取消；WINDOW_ADJUST 不等应用消费，暂停 Read 不形成端到端背压；本地 xterm.js 为 6.0.0，`write(data, callback)` 仅表示解析完成；Tabby FlowControl 不传播到 SSH 后端；WebView2 SDK ≠ Runtime，`ProcessFailed` 仅做观测。NRP-1B 实测数据尚未采集，以上仍为源码/文档级证据。
 - **整改路线**：NRP-0 → NRP-0R → NRP-1（诊断，已实现）→ NRP-1B（隔离环境+基线，本阶段进行中/环境受限）→ NRP-2（终端 I/O）→ NRP-3（连接与生命周期）→ NRP-4（辅助/SFTP 验证）→ NRP-5（故障注入/回归）→ NRP-6（Codex 独立审查）→ NRP-7（稳定版验收）。
 - **A/B 故障**：仍未复现、未确认根因；NRP-1 只提供定位信息，不代表故障已解决。
-- **下一步**：提交并推送 NRP-3 可判定释放子集的 DIRTY 改动到 `origin/dev`。NRP-3 剩余项（底层 I/O 终止、连接取消中断建连、WebView2 自动恢复、R016 焦点）受 D-NRP-15/16/18 与 NRP-1B 实测门禁约束，暂缓；NRP-4/5 未进入。**后续构建/实机使用发现问题按新切片登记处理**（用户授权）。GUI 基线与实机验收（D-NRP-22 首关口）仍 `Not Executed / Pending GUI`。NRP-7 验收通过前不发布 0.2.2、不合并 main、不 bump 版本。
+- **下一步**：NRP-3 可判定释放子集已提交推送（`633ec32`，工作区 CLEAN）。NRP-3 剩余项（底层 I/O 终止、连接取消中断建连、WebView2 自动恢复、R016 焦点）受 D-NRP-15/16/18 与 NRP-1B 实测门禁约束，暂缓；不主动进入 NRP-4/5。**后续构建/实机使用发现问题按新切片登记处理**（用户授权）。GUI 基线与实机验收（D-NRP-22 首关口）仍 `Not Executed / Pending GUI`。NRP-7 验收通过前不发布 0.2.2、不合并 main、不 bump 版本。跨机器接力以 `origin/dev` 的 `633ec32` 为准。
 
 ## Current Phase
 
@@ -59,4 +59,4 @@ NexShell 新仓库已完成干净起步，工作树仅含 Windows 端；P1 数�
 
 ## Next Action
 
-提交并推送 NRP-3 可判定释放子集到 `origin/dev`（当前 DIRTY，工作区含 `TerminalSerialWriter.cs`/`TerminalSession.cs`/`Nrp3LifecycleTests.cs`/D-NRP-27/台账/报告）。NRP-3 剩余项（底层 I/O 终止、连接取消、WebView2 恢复、R016 焦点）受 D-NRP-15/16/18 与 NRP-1B 实测门禁约束，暂缓；不进入 NRP-4/5。后续构建/使用发现问题按新切片登记处理。GUI 诊断运行验收与整改前基线仍 `Not Executed / Pending GUI`。不合并 `main`、不 bump 版本、不发布 `0.2.2`。跨机器接力以提交推送后的 `origin/dev` 为准。
+NRP-3 可判定释放子集已提交推送（`633ec32`，工作区 CLEAN）。NRP-3 剩余项（底层 I/O 终止、连接取消、WebView2 恢复、R016 焦点）受 D-NRP-15/16/18 与 NRP-1B 实测门禁约束，暂缓；不主动进入 NRP-4/5。后续构建/使用发现问题按新切片登记处理。GUI 诊断运行验收与整改前基线仍 `Not Executed / Pending GUI`。不合并 `main`、不 bump 版本、不发布 `0.2.2`。跨机器接力以 `origin/dev` 的 `633ec32` 为准。
