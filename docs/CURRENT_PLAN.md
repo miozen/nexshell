@@ -2,7 +2,7 @@
 
 ## NRP 可靠性专项（NexShell Reliability Program）
 
-- **当前阶段**：**NRP-3 — 可判定释放子集 + R007 半开可观测判定完成（阶段未整体关闭，本轮改动待提交）**。用户 2026-12-18 授权进入 NRP-3（D-NRP-27），并明确人工/GUI 测试「目前基本上做不了」，已列明于 `docs/reliability/NRP_MANUAL_TEST_PENDING.md`（全部 Not Executed / Environment-Limited），继续推进不依赖实测的整改。R010 修复 writer Dispose 竞争、worker 退出可判定；R011 后台观测释放不虚报 Released；R007 补充纯逻辑半开判定（不自动断连/重连/发命令、默认 Unknown、不预设结论）。底层 I/O 终止/连接取消/WebView2 恢复/焦点按 D-NRP-15/16/18 暂缓待 NRP-1B 实测。Release 构建 0/0、**141/141** 测试通过。NRP-2 已推送（`2fd5905`/`917e018`），NRP-3 释放子集已推送（`633ec32`/`8b12c5e`）。
+- **当前阶段**：**NRP-3 — 可判定释放子集 + R007 半开可观测判定完成（阶段未整体关闭，本轮改动已提交推送）**。用户 2026-12-18 授权进入 NRP-3（D-NRP-27），并明确人工/GUI 测试「目前基本上做不了」，已列明于 `docs/reliability/NRP_MANUAL_TEST_PENDING.md`（全部 Not Executed / Environment-Limited），继续推进不依赖实测的整改。R010 修复 writer Dispose 竞争、worker 退出可判定；R011 后台观测释放不虚报 Released；R007 补充纯逻辑半开判定（不自动断连/重连/发命令、默认 Unknown、不预设结论）。底层 I/O 终止/连接取消/WebView2 恢复/焦点按 D-NRP-15/16/18 暂缓待 NRP-1B 实测。Release 构建 0/0、**141/141** 测试通过。NRP-2 已推送（`2fd5905`/`917e018`），NRP-3 释放子集已推送（`633ec32`/`8b12c5e`）。
 - **NRP-0**：有条件通过（D-NRP-01），audit 文档已按 NRP-0R 复核修订；基线 `dev` @ `0c62b87`（HEAD 未变），审计证据保留未覆盖。
 - **NRP-0R**：补充修订完成，用户已通过审阅并正式结束该阶段（D-NRP-21）；不再扩大参考项目研究。
 - **NRP-1**：基础诊断体系已实现并通过自动化验证；用户有条件通过（D-NRP-22），实际诊断运行验收纳入 NRP-1B 首个检查关口。自动化：125/125 测试通过；Release 构建 0 警告 0 错误。
@@ -60,4 +60,4 @@ NexShell 新仓库已完成干净起步，工作树仅含 Windows 端；P1 数�
 
 ## Next Action
 
-本轮 R007 半开可观测判定 + 人工测试受限清单已提交推送（`b09e57b`，工作区 CLEAN）。NRP-3 剩余项（底层 I/O 终止、连接取消、WebView2 恢复、R016 焦点）及全部人工/GUI 测试（见 `NRP_MANUAL_TEST_PENDING.md`）受 D-NRP-15/16/18 与 NRP-1B 实测门禁约束，暂缓；不主动进入 NRP-4/5。用户明确人工测试当前做不了，后续构建/使用发现问题按新切片登记处理。GUI 诊断运行验收与整改前基线仍 `Not Executed / Pending GUI`。不合并 `main`、不 bump 版本、不发布 `0.2.2`。跨机器接力以 `origin/dev` 的 `b09e57b` 为准。
+本轮 R007 半开可观测判定 + 人工测试受限清单已提交推送（`b09e57b`，工作区 CLEAN）。NRP-3 剩余项（底层 I/O 终止、连接取消、WebView2 恢复、R016 焦点）及全部人工/GUI 测试（见 `NRP_MANUAL_TEST_PENDING.md`）受 D-NRP-15/16/18 与 NRP-1B 实测门禁约束，暂缓；不主动进入 NRP-4/5。用户明确人工测试当前做不了，后续构建/使用发现问题按新切片登记处理。GUI 诊断运行验收与整改前基线仍 `Not Executed / Pending GUI`。不合并 `main`、不 bump 版本、不发布 `0.2.2`。跨机器接力以 `origin/dev` 的 `2055565` 为准。
