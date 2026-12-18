@@ -1,12 +1,12 @@
 # 开发接力状态
 
-- **NRP 专项状态**：**NRP-2 — 终端输入输出可靠性整改（进行中）**；用户 2026-12-18 以 D-NRP-26 放宽 NRP-1B 停止门禁，授权在 GUI 基线缺失下进入 NRP-2，以源码证据 + 自动化测试 + Release 构建为主要验证，后续构建发现问题再处理。原 D-NRP-20～25 决策仍有效：NRP-0R 结束（D-NRP-21）、NRP-1 有条件通过（D-NRP-22）、授权 NRP-1B（D-NRP-23）。NRP-1B 隔离环境已就绪（`NRP1B_SMOKE_OK`），但 GUI 诊断运行验收与整改前基线未采集，保持 `Not Executed / Pending GUI`，不标通过。**隔离 sshd 环境已由用户在外部 PowerShell 搭建并自检通过**（`NRP1B_SMOKE_OK`，账户 `nrp1b_test`，端口 `127.0.0.1:22222`，系统 sshd(22) 未受影响；修复 5 个脚本缺陷含 locked 账户认证）。但**本会话无桌面控制能力**，GUI 冒烟、诊断运行验收（D-NRP-22 首关口）与整改前基线 T19/T20/T21/T23/T25/T26/T27 标记 `Not Executed / Pending GUI`，待用户人工采集回填。详见 `docs/reliability/NRP_1B_EXECUTION_REPORT.md`。NRP-2～7 未执行。
-- 基线 HEAD `0c62b87` 未变；工作区保留 NRP-0/0R 文档、NRP-1 诊断代码/测试/文档改动（**DIRTY，未提交、未推送，用户保留**）。参考项目证据按固定 Commit 保存在 `docs/reliability/NRP_00R_REFERENCE_INDEX.md`，不再依赖临时克隆目录。
-- NRP-1 仅增加轻量诊断：未实现 ACK/有界队列/输出策略修改/自动恢复/焦点行为变化；未升级依赖、未改版本号、未 commit/push、未进入 NRP-1B。
-- 修订后风险：未关闭 15（P1 7 + P2 8，含新增 R016），Resolved 1；Code-Confirmed 12 / Suspected 3 / Reproduced 0。A/B 故障未复现、未确认根因；NRP-1 只提供定位信息。
-- **Last Updated**: 2026-12-18（NRP-2 终端输入输出管线代码整改完成并通过自动化验证；GUI 实机仍待）
-- **Current Branch**: `dev` 领先 `main`（首发基线 + UX 改动 + S4/S5/S6/S7 + 未提交的 NRP 文档/诊断改动，暂不合并以免触发 `0.2.2` 发布）
-- **Working Tree**: **DIRTY**（NRP 文档、`win/Diagnostics/`、诊断埋点、测试与前端观测均未提交；构建产物与 `.workbuddy-ai/` 不进 Git）
+- **NRP 专项状态**：**NRP-2 — 本轮代码整改完成并提交推送（阶段未整体关闭）**；用户 2026-12-18 以 D-NRP-26 放宽 NRP-1B 停止门禁，授权在 GUI 基线缺失下进入 NRP-2，以源码证据 + 自动化测试 + Release 构建为主要验证，后续构建发现问题再处理。本轮实施 R001 有界输入队列 / R002 resize 解耦 / R003 输入状态语义 / R004 消除静默丢弃+失同步上报 / R006 公开 `ChangeWindowSize` 移除反射；**ACK 流控按 D-NRP-13 暂缓**（前置背压验证未完成）。Release 构建 0/0、133/133 测试通过。详见 `docs/reliability/NRP_02_EXECUTION_REPORT.md`。
+- **已提交推送**：2026-12-18 全部 NRP-0/0R/1/1B/2 改动以单个提交 `2fd5905` 提交到 `dev` 并推送 `origin/dev`（`dev` 与 `origin/dev` 同步 0/0）。提交前用户明确确认保留这些改动。**未合并 main、未 bump 版本、未发布**（D-NRP-08）。参考项目证据按固定 Commit 保存在 `docs/reliability/NRP_00R_REFERENCE_INDEX.md`。
+- **NRP-1B 环境/基线**：隔离 sshd 环境已就绪（`NRP1B_SMOKE_OK`，账户 `nrp1b_test`、端口 `127.0.0.1:22222`，系统 sshd(22) 未受影响）。GUI 诊断运行验收（D-NRP-22 首关口）与整改前基线 T19/T20/T21/T23/T25/T26/T27 仍 `Not Executed / Pending GUI`，不标通过；D-NRP-26 后不再作为进入 NRP-2 的前置。详见 `NRP_1B_EXECUTION_REPORT.md`。
+- 修订后风险：未关闭 15（P1 7 + P2 8，含新增 R016），Resolved 1；Code-Confirmed 12 / Suspected 3 / Reproduced 0。A/B 故障未复现、未确认根因；NRP-2 为结构风险整改，非已确认根因修复，未标任何项 Resolved。
+- **Last Updated**: 2026-12-18（NRP-2 代码整改完成并提交推送 `2fd5905`；GUI 实机仍待）
+- **Current Branch**: `dev` @ `2fd5905`，与 `origin/dev` 同步；领先 `main`（含首发基线 + UX + S4-S7 + 全部 NRP 改动），暂不合并以免触发 `0.2.2` 发布
+- **Working Tree**: **CLEAN**（NRP 文档/诊断/埋点/测试/前端观测均已提交；构建产物与 `.workbuddy-ai/` 不进 Git）
 - **Repository**: `origin = ssh://git@ssh.github.com:443/miozen/nexshell.git`；旧仓库仅保留 fetch，push 已禁用
 - **Project**: Windows-only 自用 SSH / SFTP 客户端；macOS、AI/Agent/CLI/MCP/WebSSH 与旧项目品牌历史均不在当前树中
 - **Version**: 源码维护稳定 SemVer，当前 `0.2.1`（首次发布已由 CI 从 0.2.0 patch+1 写回）；后续发布 CI 自动 +1 并写回、打 tag、发 Release（D-019）；UI 从程序集版本动态读取显示；测试构建用当前版本不自增；本地 `win/build.ps1 -BuildVersion` 可覆盖
@@ -31,5 +31,5 @@
   - 隔离 sshd 回环：NRP-1B 已在 WSL Ubuntu 安装 `openssh-server`，独立端口 22222 自检通过（`NRP1B_SMOKE_OK`）；代理 / 旧算法协议回环仍 `Environment-Limited`
   - 首次真实自动发布已完成：run 49487908833 success，tag `v0.2.1`，Release `NexShell 0.2.1` 含 `NexShell-0.2.1-win-x64-setup.exe`（51.3 MB）；防重入生效，未二次发布
 - **Behavior Notes**: WebDAV 上传/恢复需先在备份选项中启用保存；非 FIDO2 OpenSSH 回退要求有私钥、无代理且系统装有 `ssh.exe`；旧版配置目录数据不会被读取。发布只在 main 发生，dev 不要手动改版本号（避免合并冲突）。连接管理器的分组字段现在是可编辑下拉：可选现有分组、可直接输入新分组，空值统一归「默认」；新增/编辑主机不再关闭连接管理器，保存后自动 Reload；「＋分组」按钮已移除，改主机分组走编辑窗口；清空最近连接历史增加二次确认。代理管理模态（U-6）保持不变。S4 后：底层 SSH/OpenSSH 失联会主动同步会话为断开并记日志；`ExecAsync` 的失败/空结果不再静默，命令框只有真正入队/写入成功才清空并记历史；终端串行写入失败会回调上报；进程管理命令 fallback 已修正。S5 后：连接管理器、系统信息、代理管理、密钥管理、指纹管理均移除内容区「关闭」按钮，统一靠原生标题栏 `✕` / `Esc`；主窗口/编辑器/工具浮窗的内部关闭保留。S6 后：设置、主机编辑、代理编辑窗口改为按内容自适应高度，不再预留大片空白；命令建议移除永久禁用的 Tab 补全项；备份选项只显示本地与 WebDAV 两张已接入卡片；汉堡菜单的文件子菜单不再重复密钥/指纹/导入导出入口，导入导出统一留在「云端同步」；无调用方的 `SaveRenderPreference` 已删除；`.workbuddy-ai/` 已加入 `.gitignore`。S7 后：主机编辑的可编辑分组框补齐 `PART_EditableTextBox` 暗色模板，打开编辑窗口即显示当前分组（空值显示「默认」），切换/输入分组后显示正确；实时监控内存与交换按 MB 阈值自适应，小于 1024 MB 显示 M，否则显示 G，不再出现 `597.1G/1G` 这类错误单位
-- **Exact Next Action**: 执行 NRP-2 终端输入输出整改（D-NRP-26 授权）：R006 改公开 `ChangeWindowSize` 移除反射、R001 有界输入队列、R002 resize 解耦、R003 输入状态语义、R004 消除静默丢弃+失同步上报（ACK 因 D-NRP-13 前置未完成仍暂缓）。补齐定向单元测试，执行 Release 增量/全量构建与全部自动化测试，更新风险台账与计划/Handoff。GUI 诊断运行验收与整改前基线仍 `Not Executed / Pending GUI`（后续构建/使用发现问题按新切片登记）。不进入 NRP-3/5、不 commit/push、不合并 `main`、不手动 bump 版本、不发布 0.2.2（D-NRP-08）。提交前应确认是否保留当前 DIRTY 改动。
-- **Cross-machine Ready**: **YES**（新仓库已建立；`dev` 含连接管理器 UX 与 S4/S5/S6/S7 改动，`main` 为已发布基线）
+- **Exact Next Action**: 待用户确认下一步方向。NRP-2 代码整改已完成并提交推送（`2fd5905`），剩余项（大量输出屏幕一致性、真实 resize 生效、重连无积压写出、ACK 端到端流控）受 GUI/背压验证门禁约束，暂不进入 NRP-3/4/5。**用户已授权"后续构建之后发现问题再处理"**：若用户在后续构建/实机使用中发现问题，按新切片登记并修复。GUI 诊断运行验收与整改前基线仍 `Not Executed / Pending GUI`。不合并 `main`、不手动 bump 版本、不发布 0.2.2（D-NRP-08）。跨机器接力以 `origin/dev` 的 `2fd5905` 为准。
+- **Cross-machine Ready**: **YES**（`dev` @ `2fd5905` 已推送 `origin/dev`，含连接管理器 UX、S4/S5/S6/S7 与全部 NRP-0/0R/1/1B/2 改动；`main` 仍为已发布基线 `0.2.1`）

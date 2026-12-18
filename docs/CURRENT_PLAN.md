@@ -2,7 +2,7 @@
 
 ## NRP 可靠性专项（NexShell Reliability Program）
 
-- **当前阶段**：**NRP-2 — 终端输入输出可靠性整改（进行中）**。用户 2026-12-18 授权在 GUI 基线缺失下进入 NRP-2（D-NRP-26），以源码证据 + 自动化测试 + Release 构建为主要验证手段，后续构建发现问题再处理。NRP-1B 隔离环境已就绪（`NRP1B_SMOKE_OK`），但 GUI 诊断运行验收与整改前基线未采集，保持 `Not Executed / Pending GUI`，不标通过。
+- **当前阶段**：**NRP-2 — 本轮代码整改完成并提交推送（阶段未整体关闭）**。用户 2026-12-18 授权在 GUI 基线缺失下进入 NRP-2（D-NRP-26），以源码证据 + 自动化测试 + Release 构建为主要验证手段，后续构建发现问题再处理。本轮 R001/R002/R003/R004/R006 已整改（ACK 按 D-NRP-13 暂缓），Release 构建 0/0、133/133 测试通过，并以提交 `2fd5905` 推送 `origin/dev`。NRP-1B 隔离环境已就绪（`NRP1B_SMOKE_OK`），但 GUI 诊断运行验收与整改前基线未采集，保持 `Not Executed / Pending GUI`，不标通过。
 - **NRP-0**：有条件通过（D-NRP-01），audit 文档已按 NRP-0R 复核修订；基线 `dev` @ `0c62b87`（HEAD 未变），审计证据保留未覆盖。
 - **NRP-0R**：补充修订完成，用户已通过审阅并正式结束该阶段（D-NRP-21）；不再扩大参考项目研究。
 - **NRP-1**：基础诊断体系已实现并通过自动化验证；用户有条件通过（D-NRP-22），实际诊断运行验收纳入 NRP-1B 首个检查关口。自动化：125/125 测试通过；Release 构建 0 警告 0 错误。
@@ -13,7 +13,7 @@
 - **关键新证据**：SSH.NET 2026.0.1 底层 I/O 不能靠 token 真正取消；WINDOW_ADJUST 不等应用消费，暂停 Read 不形成端到端背压；本地 xterm.js 为 6.0.0，`write(data, callback)` 仅表示解析完成；Tabby FlowControl 不传播到 SSH 后端；WebView2 SDK ≠ Runtime，`ProcessFailed` 仅做观测。NRP-1B 实测数据尚未采集，以上仍为源码/文档级证据。
 - **整改路线**：NRP-0 → NRP-0R → NRP-1（诊断，已实现）→ NRP-1B（隔离环境+基线，本阶段进行中/环境受限）→ NRP-2（终端 I/O）→ NRP-3（连接与生命周期）→ NRP-4（辅助/SFTP 验证）→ NRP-5（故障注入/回归）→ NRP-6（Codex 独立审查）→ NRP-7（稳定版验收）。
 - **A/B 故障**：仍未复现、未确认根因；NRP-1 只提供定位信息，不代表故障已解决。
-- **下一步**：执行 NRP-2 终端输入输出整改（R006 公开 resize API、R001 有界输入队列、R002 resize 解耦、R003 输入状态语义、R004 消除静默丢弃+失同步上报，ACK 仍暂缓）。完成后增量/全量构建与自动化测试，更新风险台账。GUI 基线与实机验收（D-NRP-22 首关口）仍 `Not Executed / Pending GUI`，后续构建/使用发现问题按新切片登记。NRP-7 验收通过前不发布 0.2.2。未提交、未推送。
+- **下一步**：NRP-2 本轮代码整改已完成并提交推送（`2fd5905`，`dev` 与 `origin/dev` 同步）。剩余项（大量输出屏幕一致性、真实 resize 生效、重连无积压写出、ACK 端到端流控）受 GUI/背压验证门禁约束，暂不进入 NRP-3/4/5。**后续构建/实机使用发现问题按新切片登记处理**（用户授权）。GUI 基线与实机验收（D-NRP-22 首关口）仍 `Not Executed / Pending GUI`。NRP-7 验收通过前不发布 0.2.2、不合并 main、不 bump 版本。工作区 CLEAN。
 
 ## Current Phase
 
@@ -58,4 +58,4 @@ NexShell 新仓库已完成干净起步，工作树仅含 Windows 端；P1 数�
 
 ## Next Action
 
-用户已授权进入 NRP-1B（D-NRP-23）。当前阻塞于两项环境前置条件：`wsl.exe` 被安全策略黑名单拦截、本会话无桌面控制工具；二者未就绪前，GUI 冒烟、诊断运行验收、WSL sshd 搭建与整改前基线均为 `Environment-Limited / Not Executed`。解除限制后按 `scripts/nrp1b/` 一键脚本采集，通过诊断运行验收关口后再进入基线测试。不进入 NRP-2/3、不执行 NRP-5、不合并 `main`、不 bump 版本、不发布 `0.2.2`、不 commit/push。
+NRP-2 本轮代码整改已完成并提交推送（`2fd5905`，`dev` 与 `origin/dev` 同步，工作区 CLEAN）。后续若用户在构建/实机使用中发现 A/B 类或其他问题，按新切片登记处理（D-NRP-26 授权）；GUI 诊断运行验收与整改前基线仍 `Not Executed / Pending GUI`。原则上不主动进入 NRP-3/4/5，除非用户明确授权；不合并 `main`、不 bump 版本、不发布 `0.2.2`。跨机器接力以 `origin/dev` 的 `2fd5905` 为准。
